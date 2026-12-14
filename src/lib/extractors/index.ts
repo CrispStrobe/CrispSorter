@@ -21,18 +21,27 @@ export interface ExtractionResult {
     members?: { entries: ContainerEntry[]; document: ExtractionResult }[];
 }
 
+/** Office formats read natively from their path by the desktop backend:
+ *  legacy Word/Excel/PowerPoint, OpenDocument, RTF and Word templates. */
+export const OFFICE_NATIVE_EXTENSIONS = [
+    'doc', 'dot', 'docm', 'dotx', 'dotm',
+    'xls', 'xlsx', 'xlsm', 'xlsb',
+    'ppt', 'pptm', 'pps', 'ppsx', 'ppsm', 'pot',
+    'odt', 'ods', 'odp', 'rtf',
+] as const;
+
 /** File extensions whose extraction is supported end-to-end. */
 export const SUPPORTED_EXTENSIONS = [
     'pdf', 'docx', 'epub', 'txt', 'md',
     'html', 'htm',
     'zip', 'tar', 'gz', 'gzip', 'tgz', '7z', 'eml', 'mbox', 'pptx',
     'webp', 'png', 'jpg', 'jpeg', 'bmp', 'tif', 'tiff',
-    'doc',
+    ...OFFICE_NATIVE_EXTENSIONS,
 ] as const;
 
 /** Formats whose bytes stay in a bounded native document reader. */
 export const ARCHIVE_EXTENSIONS = ['zip', 'tar', 'gz', 'gzip', 'tgz', '7z'] as const;
-const NATIVE_PATH_EXTENSIONS = new Set<string>([...ARCHIVE_EXTENSIONS, 'eml', 'mbox', 'pptx']);
+const NATIVE_PATH_EXTENSIONS = new Set<string>([...ARCHIVE_EXTENSIONS, 'eml', 'mbox', 'pptx', ...OFFICE_NATIVE_EXTENSIONS]);
 
 export function usesNativePathExtraction(filename: string): boolean {
     return NATIVE_PATH_EXTENSIONS.has(filename.split('.').pop()?.toLowerCase() ?? '');
@@ -127,7 +136,7 @@ async function extractDocument(
         const { extractArchive } = await import('./archiveExtractor');
         return extractArchive(name, path, options);
     }
-    if (extension && ['eml', 'mbox', 'pptx'].includes(extension)) {
+    if (extension && (['eml', 'mbox', 'pptx', ...OFFICE_NATIVE_EXTENSIONS] as string[]).includes(extension)) {
         const { extractNativeText } = await import('./nativeTextExtractor');
         return extractNativeText(name, path, options);
     }
@@ -232,12 +241,6 @@ async function extractDocument(
             ({ text, markdownText, headings, metadata } = await extractImage(arrayBuffer, name, options));
             break;
         }
-        case 'doc':
-            // Legacy MS Word (CFB / OLE2). Browser libraries can't reliably read this.
-            // Surface a clear message so the user can convert to .docx.
-            throw new Error(
-                'Legacy .doc files are not supported in-app. Please convert the file to .docx, .pdf, or .txt and try again.'
-            );
         default:
             throw new Error(`Unsupported file type: ${extension}`);
     }

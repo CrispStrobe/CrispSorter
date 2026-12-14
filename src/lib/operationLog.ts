@@ -39,7 +39,7 @@ export type OperationPhase = 'queued' | 'loading' | 'ready' | 'reused' | 'dispos
 export interface OperationFields {
   engine?: string; language?: string; format?: string;
   backend?: 'native' | 'browser' | 'local' | 'remote';
-  kind?: 'image' | 'pdf' | 'archive' | 'mail' | 'presentation' | 'table' | 'fields' | 'formula' | 'copy' | 'move' | 'script';
+  kind?: 'image' | 'pdf' | 'archive' | 'mail' | 'presentation' | 'office' | 'table' | 'fields' | 'formula' | 'copy' | 'move' | 'script';
   page?: number; pages?: number; total?: number; bytes?: number; characters?: number;
   regions?: number; warnings?: number; results?: number; completed?: number;
   failed?: number; pending?: number; count?: number; revision?: number;
@@ -55,7 +55,7 @@ const numeric = new Set(['page', 'pages', 'total', 'bytes', 'characters', 'regio
   'results', 'completed', 'failed', 'pending', 'count', 'revision', 'stages', 'level']);
 const boolean = new Set(['cpuBudget', 'forced', 'partial', 'saved', 'reused', 'nativeContinues', 'pipeline']);
 const formats = new Set(['text', 'txt', 'markdown', 'md', 'html', 'json', 'csv', 'pdf', 'pdfa', 'hocr', 'alto', 'docx', 'xlsx']);
-const kinds = new Set(['image', 'pdf', 'archive', 'mail', 'presentation', 'table', 'fields', 'formula', 'copy', 'move', 'script']);
+const kinds = new Set(['image', 'pdf', 'archive', 'mail', 'presentation', 'office', 'table', 'fields', 'formula', 'copy', 'move', 'script']);
 let sequence = 0;
 
 function fieldsText(fields: OperationFields): string {

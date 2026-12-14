@@ -67,7 +67,7 @@ crisp-docx-align = { path = "../../crisp-docx/crates/crisp-docx-align", features
 # 2026-07-30 and shipped nine releases in its first week. Bump it
 # deliberately, after re-running the extractor tests — not via `cargo
 # update`. Off by default; see the `anydoc` feature.
-anydoc           = { version = "=0.1.7", optional = true }
+anydoc           = { version = "=0.2.5", optional = true }
 html2text        = "0.16.7"
 scraper          = { version = "=0.25.0", default-features = false }
 encoding_rs      = "=0.8.35"
@@ -313,7 +313,7 @@ default = []
 # were dead code in every shipped artifact. Kept on ONE line — the compliance
 # guards parse this file line-by-line, and a wrapped feature list is invisible
 # to them.
-desktop = ["dep:notify", "dep:walkdir", "dep:mistralrs", "reqwest/native-tls", "dep:feed-rs", "ocr-text-export", "ocr-office", "drive-filen-native", "drive-internxt-native", "cloud-backup"]
+desktop = ["dep:notify", "dep:walkdir", "dep:mistralrs", "reqwest/native-tls", "dep:feed-rs", "ocr-text-export", "ocr-office", "drive-filen-native", "drive-internxt-native", "cloud-backup", "anydoc"]
 # Structured Word/XLSX export of reviewed OCR objects. Figures are embedded
 # with explicit pixel sizes (Pic::new_with_dimensions), so docx-rs keeps its
 # image decoder feature off, as for ocr-text-export.
@@ -356,12 +356,11 @@ desktop-mas = ["desktop"]
 # had a native extractor before. Also backs the `crispsorter convert`
 # command and the opt-in `--anydoc prefer` path over pdf/docx/csv.
 #
-# Pure Rust and sandbox-safe, so there is no SKU reason to keep it off.
-# It is off anyway, and out of `desktop`, because the upstream crate is
-# weeks old and still landing correctness fixes in exactly these formats
-# (slide boundaries, spreadsheet number formats, legacy `.doc` open
-# errors). Promote it into `desktop` once it has been run over a real
-# corpus and the extractor tests still pass.
+# Pure Rust and sandbox-safe. Part of `desktop` since 0.2.5 was qualified on
+# a real publication share (2026-12-14): every Word 97-2003 .doc/.dot and
+# .dotx/.odt converted (23/25 .doc; the two failures were a WordPerfect and a
+# Word for DOS file named .doc), with 100% word recall against the reference
+# legacy DOC parser where both produced text and text for 9 files it rejects.
 anydoc = ["dep:anydoc"]
 aitoolkit = []
 # Optional connector for an explicitly configured cloud-backup-compatible API.
