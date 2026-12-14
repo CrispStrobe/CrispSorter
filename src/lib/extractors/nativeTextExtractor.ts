@@ -4,12 +4,13 @@ import type { ExtractionOptions, ExtractionResult } from './index';
 import { nativeExtractionResult, requireNativePath } from './nativePath';
 import { nativeOcrOptions } from './nativeOptions';
 
-/** Mail attachments share the bounded document pipeline; presentations read stored text. */
+/** Mail attachments share the bounded document pipeline; presentations and Office files are read natively. */
 export async function extractNativeText(name: string, path: string | undefined, options: ExtractionOptions = {}): Promise<ExtractionResult> {
-    const mail = ['eml', 'mbox'].includes(name.split('.').at(-1)?.toLowerCase() ?? '');
-    return runOperation('document.extract', { kind: mail ? 'mail' : 'presentation', backend: 'native' }, async operation => {
+    const ext = name.split('.').at(-1)?.toLowerCase() ?? '';
+    const mail = ['eml', 'mbox'].includes(ext);
+    return runOperation('document.extract', { kind: mail ? 'mail' : ext === 'pptx' ? 'presentation' : 'office', backend: 'native' }, async operation => {
         options.signal?.throwIfAborted();
-        const localPath = requireNativePath(path, 'Mail and presentation');
+        const localPath = requireNativePath(path, 'Mail, presentation and Office');
         operation.stage('dispatching');
         const result = await invoke<unknown>('native_extract_text', { path: localPath,
             ...(mail ? { options: await nativeOcrOptions(options) } : {}) });
