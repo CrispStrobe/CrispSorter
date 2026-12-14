@@ -23,16 +23,24 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def download_packages(repo, tag, version, expected, is_package, output):
+def download_packages(repo, tag, version, expected, is_package, output, allow_missing=False, allow_public=False):
+    """Verify and download the release's packages.
+
+    allow_missing: a partial release; every present package must still be an
+    expected (signed, current) one, but absent packages are reported, not fatal.
+    allow_public: re-verify an already published release, e.g. after a retried
+    platform added its missing package.
+    """
     if tag != 'v' + version or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('Release tag must match the application version')
     selected = json.loads(gh('release', 'view', tag, '--repo', repo, '--json', 'databaseId'))
     release = json.loads(gh('api', f"repos/{repo}/releases/{selected['databaseId']}"))
-    if release.get('draft') is not True:
+    if release.get('draft') is not True and not allow_public:
         raise ValueError('Refusing to modify a published release')
     assets = release.get('assets', [])
     names = [a['name'] for a in assets]
-    if len(names) != len(set(names)) or {n for n in names if is_package(n)} != expected:
+    present = {n for n in names if is_package(n)}
+    if len(names) != len(set(names)) or not present <= expected or (present != expected and not allow_missing):
         raise ValueError('Missing, unsigned, or stale release packages')
     downloaded = {}
     for asset in assets:
@@ -134,3 +142,19 @@ def android_manifest(path, version):
     package = re.search(r"(?m)^package: name='([^']+)'[^\n]* versionName='([^']+)'", text)
     if not package or package[1] != BUNDLE or package[2] != version:
         raise ValueError('APK application bundle or version differs from the release')
+
+
+def add_report_arguments(parser):
+    parser.add_argument('--allow-missing', action='store_true',
+                        help='Partial release: verify the packages that exist and report the missing ones.')
+    parser.add_argument('--allow-public', action='store_true',
+                        help='Re-verify an already published release (a retried platform filled in a package).')
+    parser.add_argument('--report', help='Append "present NAME" / "missing NAME" lines to this file.')
+
+
+def write_report(path, expected, downloaded):
+    if not path:
+        return
+    with open(path, 'a', encoding='utf-8') as report:
+        for name in sorted(expected):
+            report.write(f"{'present' if name in downloaded else 'missing'} {name}\n")
