@@ -99,7 +99,7 @@ if args[:2]==['release','view']:
   print(json.dumps({'isDraft':mode=='draft','targetCommitish':'older-workflow-source'}));sys.exit(0)
  sys.exit(1)
 if args[0]=='api' and args[1].endswith('/releases/tags/v0.15.1') and mode in ['draft','public','public-missing-windows']:
- names=[] if mode=='public-missing-windows' else ['CrispSorter_0.15.1_x64-windows-portable-unsigned.zip']
+ names=['CrispSorter_0.15.1_amd64.deb'] + ([] if mode=='public-missing-windows' else ['CrispSorter_0.15.1_x64-windows-portable-unsigned.zip'])
  print(json.dumps({'draft':mode=='draft','assets':[{'name':n} for n in names]}));sys.exit(0)
 if args[0]=='api':
  print('HTTP 404' if mode=='missing' else 'HTTP 401',file=sys.stderr);sys.exit(1)
