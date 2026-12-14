@@ -555,8 +555,8 @@ mod tests {
             assert_eq!((word2.kind.as_str(), word2.source.as_str()), ("wordForDos", "earlyWord"));
             assert_eq!(word2.text, "Grüße “Text”\nZweite Zeile");
 
-            let dos = extract_bytes(dos(&[b'G', b'r', 0x81, 0xE1, b'e', 13, 10, 0x8E, b'p'], 0xBE31), true).unwrap();
-            assert_eq!(dos.text, "Grüße\nÄp");
+            let word_dos = extract_bytes(dos(&[b'G', b'r', 0x81, 0xE1, b'e', 13, 10, 0x8E, b'p'], 0xBE31), true).unwrap();
+            assert_eq!(word_dos.text, "Grüße\nÄp");
 
             let write = extract_bytes(dos(b"Windows Write\r\nText", 0xBE32), true).unwrap();
             assert_eq!(write.text, "Windows Write\nText");
