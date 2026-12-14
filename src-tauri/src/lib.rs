@@ -2087,12 +2087,14 @@ async fn native_extract_text(path: String, options: Option<ArchiveExtractOptions
         if !path.is_absolute() { return Err("Native text extraction requires a local absolute file-system path".to_string()); }
         let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
         let doc = match ext.as_str() {
-            "eml" | "mbox" => extractors::extract_container_from_path(path, opts),
+            "eml" | "mbox" | "msg" => extractors::extract_container_from_path(path, opts),
             "pptx" => extractors::native_text::extract(path),
+            // InDesign, PostScript: OCR options reach their embedded previews.
+            e if extractors::publishing_ext(e) => extractors::extract_text_from_path_with_opts(path, opts),
             // Office formats without a webview reader: legacy Word, Excel,
             // PowerPoint, OpenDocument, RTF and Word templates.
             e if extractors::office_native_ext(e) => extractors::extract_text_from_path(path),
-            _ => return Err("Native text extraction supports EML, MBOX, PPTX and Office files only".to_string()),
+            _ => return Err("Native text extraction supports EML, MSG, MBOX, PPTX, InDesign, PostScript and Office files only".to_string()),
         }.map_err(|error| format!("{error:#}"))?;
         extractors::native_text::NativeExtractionResult::from_document(doc).map_err(|error| format!("{error:#}"))
     }).await.map_err(|error| format!("Native extraction worker failed: {error}"))?
