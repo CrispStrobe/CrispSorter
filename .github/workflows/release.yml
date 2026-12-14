@@ -14,6 +14,10 @@ on:
         description: 'Create the exact version tag from main for an all-platform build-only draft.'
         type: boolean
         default: false
+      allow_unsigned_windows:
+        description: 'Explicitly allow publishing UNSIGNED Windows packages (no Windows signing identity exists). Only honoured with publish=true; release notes then state that Windows packages are unsigned.'
+        type: boolean
+        default: false
       mac_appstore:
         description: 'Run the macOS App Store job (build cloud-only sandbox .pkg, sign, validate). Upload to ASC only if publish is also ON.'
         type: boolean
@@ -28,9 +32,9 @@ on:
         options: [standard, ocr]
         default: standard
       platform:
-        description: 'Build all platforms, retry Linux, Windows, macOS or Android, upload/resume an IPA, or prepare an OCR draft. Upload-only and OCR draft selectors require publish=false and mac_appstore=false.'
+        description: 'publish_draft publishes the already-built draft for this version without rebuilding (needs publish=true). Otherwise build all platforms, retry Linux, Windows, macOS or Android, upload/resume an IPA, or prepare an OCR draft. Upload-only and OCR draft selectors require publish=false and mac_appstore=false.'
         type: choice
-        options: [all, linux, windows, macos, android, testflight, testflight_resume, testflight_current, testflight_current_resume, certificate_audit, android_ocr_draft, ios_ocr_draft]
+        options: [all, publish_draft, linux, windows, macos, android, testflight, testflight_resume, testflight_current, testflight_current_resume, certificate_audit, android_ocr_draft, ios_ocr_draft]
         default: all
 
 # ── Sibling-repo version pins (single source of truth) ──────────────
@@ -40,6 +44,10 @@ env:
   CRISPSORTER_MOBILE_RELEASE_PROFILE: ${{ (inputs.platform == 'android_ocr_draft' || inputs.platform == 'ios_ocr_draft') && 'ocr-draft' || inputs.mobile_profile || 'standard' }}
   CRISPSORTER_RELEASE_SELECTOR: ${{ inputs.platform || 'all' }}
   CRISPSORTER_RELEASE_PUBLISH: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
+  # Unsigned Windows publishing is an explicit opt-in: the dispatch input (with
+  # publish=true), or the repository variable CRISPSORTER_ALLOW_UNSIGNED_WINDOWS=true
+  # for tag pushes, until a Windows code-signing identity exists.
+  CRISPSORTER_ALLOW_UNSIGNED_WINDOWS: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish && inputs.allow_unsigned_windows) || (github.event_name == 'push' && vars.CRISPSORTER_ALLOW_UNSIGNED_WINDOWS == 'true') }}
   CRISPSORTER_RELEASE_MAC_APPSTORE: ${{ inputs.mac_appstore || false }}
   # Python's stdout on a Windows runner is the console code page (cp1252),
   # so any inline `python -c` that prints file content dies on the first
@@ -754,7 +762,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not $env:WINDOWS_SIGNING_PFX_BASE64 -and -not $env:WINDOWS_SIGNING_PFX_PASSWORD -and -not $env:WINDOWS_SIGNING_THUMBPRINT) {
-            if ($env:RELEASE_PUBLISH -eq 'true') { throw 'Windows production signing credentials are required to publish' }
+            if ($env:RELEASE_PUBLISH -eq 'true' -and $env:CRISPSORTER_ALLOW_UNSIGNED_WINDOWS -ne 'true') { throw 'Windows production signing credentials are required to publish (or dispatch with allow_unsigned_windows=true)' }
+            if ($env:CRISPSORTER_ALLOW_UNSIGNED_WINDOWS -eq 'true') { Write-Host '::warning::Publishing UNSIGNED Windows packages by explicit operator opt-in.' }
             'WINDOWS_SIGNING_ENABLED=false' >> $env:GITHUB_ENV
             Write-Host '::notice::No Windows identity: portable draft will be labeled unsigned.'
             exit 0
@@ -2340,6 +2349,28 @@ jobs:
   # Publish only after all required desktop and mobile jobs succeed.
   # (macOS-Intel dropped: GitHub has no schedulable macos-13 runner and
   # CrispEmbed ships no macOS-x86_64 lib, so that build can't link anyway.)
+  publish-existing-draft:
+    # Publish a draft that an earlier build-only run (publish=false) already
+    # completed, without rebuilding every platform. The same asset gates as the
+    # full release run apply: signed+notarized macOS, Android and iOS receipts,
+    # and a signed Windows ZIP unless allow_unsigned_windows is set.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.platform == 'publish_draft' && inputs.publish && !inputs.mac_appstore }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install APK metadata inspection tool
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;36.0.0'
+      - name: Use configured Android manifest tool
+        run: echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Publish the existing draft
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/publish_release_draft.sh "$(jq -r .version src-tauri/tauri.conf.json)"
+
   publish:
     needs: [release-required, release-android, release-ios]
     # Gate on the REQUIRED desktop platforms (macOS/Windows/Linux) all
@@ -2366,12 +2397,4 @@ jobs:
       - name: Publish release draft
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          VERSION=$(jq -r .version src-tauri/tauri.conf.json)
-          TAG="v${VERSION}"
-          python3 scripts/check_desktop_release_assets.py --tag "$TAG" --repo "$GITHUB_REPOSITORY" --version "$VERSION"
-          python3 scripts/check_mobile_release_assets.py --tag "$TAG" --repo "$GITHUB_REPOSITORY" --version "$VERSION"
-          echo "Publishing release ${TAG}…"
-          gh release edit "${TAG}" --draft=false --latest
-          echo "✓ Published ${TAG}"
+        run: ./scripts/publish_release_draft.sh "$(jq -r .version src-tauri/tauri.conf.json)"

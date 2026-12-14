@@ -19,11 +19,11 @@ class DesktopPackages(unittest.TestCase):
         fixtures.windows(self.root/f'CrispSorter_{fixtures.VERSION}_x64-windows-portable.zip')
         self.draft=fixtures.Draft(self.root)
 
-    def run_check(self,metadata=None):
+    def run_check(self,metadata=None,extra=()):
         def dpkg(*args,**kwargs):
             if isinstance(metadata,Exception):raise metadata
             return metadata or 'Version: 0.15.3\nArchitecture: amd64\n'
-        with patch.object(sys,'argv',['check','--repo','example/app','--tag','v'+fixtures.VERSION,'--version',fixtures.VERSION]), \
+        with patch.object(sys,'argv',['check','--repo','example/app','--tag','v'+fixtures.VERSION,'--version',fixtures.VERSION,*extra]), \
                 patch.object(assets,'gh',side_effect=self.draft.gh),patch.object(gate.subprocess,'check_output',side_effect=dpkg):
             gate.main()
 
@@ -43,6 +43,15 @@ class DesktopPackages(unittest.TestCase):
                 asset['name']=asset['name'].replace('.dmg','-unsigned.dmg')
             with self.subTest(mode=mode),self.assertRaises(ValueError):self.run_check()
 
+    def test_unsigned_windows_requires_explicit_opt_in(self):
+        signed=self.root/f'CrispSorter_{fixtures.VERSION}_x64-windows-portable.zip'
+        signed.rename(signed.with_name(signed.name.replace('.zip','-unsigned.zip')));self.draft.refresh()
+        with self.assertRaises(ValueError):self.run_check()
+        self.run_check(extra=('--allow-unsigned-windows',))
+        mac=next(a for a in self.draft.assets if a['name'].endswith('.dmg'))
+        mac['name']=mac['name'].replace('.dmg','-unsigned.dmg')
+        with self.assertRaises(ValueError):self.run_check(extra=('--allow-unsigned-windows',))
+
     def test_successful_required_jobs_and_signing_remain_mandatory(self):
         text=(Path(__file__).resolve().parents[1]/'.github/workflows/release.yml').read_text()
         publish=text.split('\n  publish:',1)[1]
@@ -54,6 +63,19 @@ class DesktopPackages(unittest.TestCase):
         self.assertIn("packages: 'build-tools;36.0.0'",publish)
         self.assertIn('echo \"$ANDROID_HOME/build-tools/36.0.0\" >> \"$GITHUB_PATH\"',publish)
         self.assertNotIn('--source',publish)
+
+    def test_existing_draft_publish_uses_the_same_gates(self):
+        root=Path(__file__).resolve().parents[1]
+        text=(root/'.github/workflows/release.yml').read_text()
+        job=text.split('\n  publish-existing-draft:',1)[1].split('\n  publish:',1)[0]
+        self.assertIn("inputs.platform == 'publish_draft' && inputs.publish && !inputs.mac_appstore",job)
+        self.assertIn('scripts/publish_release_draft.sh',job)
+        self.assertIn('scripts/publish_release_draft.sh',text.split('\n  publish:',1)[1])
+        script=(root/'scripts/publish_release_draft.sh').read_text()
+        for gate in ['check_desktop_release_assets.py','check_mobile_release_assets.py','isDraft','SHA256SUMS.txt']:
+            self.assertIn(gate,script)
+        # Tag pushes only skip Windows signing through the explicit repository variable.
+        self.assertIn("github.event_name == 'push' && vars.CRISPSORTER_ALLOW_UNSIGNED_WINDOWS == 'true'",text)
 
 
 if __name__=='__main__':unittest.main()
