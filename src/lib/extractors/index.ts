@@ -22,12 +22,15 @@ export interface ExtractionResult {
 }
 
 /** Office formats read natively from their path by the desktop backend:
- *  legacy Word/Excel/PowerPoint, OpenDocument, RTF and Word templates. */
+ *  legacy Word/Excel/PowerPoint, WordPerfect, Windows Write, OpenDocument,
+ *  RTF and Word templates. */
 export const OFFICE_NATIVE_EXTENSIONS = [
     'doc', 'dot', 'docm', 'dotx', 'dotm',
     'xls', 'xlsx', 'xlsm', 'xlsb',
     'ppt', 'pptm', 'pps', 'ppsx', 'ppsm', 'pot',
     'odt', 'ods', 'odp', 'rtf',
+    // WordPerfect 5.x and Windows Write (embedded legacy-doc-parser.js).
+    'wpd', 'wp', 'wp5', 'wri',
 ] as const;
 
 /** File extensions whose extraction is supported end-to-end. */

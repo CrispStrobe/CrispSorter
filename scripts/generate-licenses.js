@@ -99,6 +99,13 @@ const nativeLicenses = [{
     version: '3.0.0', license: 'Apache-2.0',
     author: 'Muhammad Tayyab Akram', source: 'Native',
     link: 'https://github.com/Tehreer/SheenBidi',
+}, {
+    // Embedded by the `legacy-doc-js` feature (src-tauri/resources/legacy-doc-parser,
+    // version in its lock.json). MPL-2.0 license and notices ship in static/native-licenses.
+    name: 'legacy-doc-parser.js (legacy Word and WordPerfect text)',
+    version: '0.1.0', license: 'MPL-2.0',
+    author: 'CrispStrobe', source: 'Native',
+    link: 'https://github.com/CrispStrobe/legacy-doc-parser',
 }];
 
 // 3. Combine and save. Include a generatedAt footer entry so the UI can
