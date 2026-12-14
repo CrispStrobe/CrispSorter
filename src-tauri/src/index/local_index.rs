@@ -1634,6 +1634,19 @@ impl LocalIndex {
         Ok(())
     }
 
+    /// Merge the small fragments that every commit leaves behind. Lance scans
+    /// and merges get slower with the fragment count, so long ingest runs
+    /// compact periodically. Row contents, IDs and write generations are
+    /// unchanged; old versions stay readable until a later prune.
+    /// The caller holds the writer lease.
+    pub(crate) async fn compact_fragments(&self) -> Result<()> {
+        self.table
+            .optimize(OptimizeAction::Compact { options: Default::default(), remap_options: None })
+            .await
+            .context("compacting index fragments")?;
+        Ok(())
+    }
+
     // ── Stats ──────────────────────────────────────────────────────────────
 
     pub async fn count(&self) -> Result<usize> {

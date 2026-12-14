@@ -26,6 +26,9 @@ use super::fts_index::{FtsIndex, TantivyInput};
 use super::local_index::LocalIndex;
 use super::ner::NerHandle;
 use super::schema::DocumentChunk;
+
+/// Commits between fragment compactions in the batch writer.
+const COMPACT_EVERY_COMMITS: usize = 32;
 pub use super::container_ingest as container;
 
 // ── Config ──────────────────────────────────────────────────────────────────
@@ -729,6 +732,7 @@ impl IngestPipeline {
                     eprintln!("[index] pending full-text repair: {error:#}");
                 }
             }
+            let mut commits_since_compaction = 0usize;
             while let Some(mut job) = writer_rx.recv().await {
                 let result: Result<IngestStats> = (async {
                     let _guard = write_lock.lock().await;
@@ -783,6 +787,16 @@ impl IngestPipeline {
                             .context("Vector rows saved; full-text repair is pending")?;
                         if let Some(log) = &log { log.step("committed_tantivy", serde_json::Value::Null); }
                         finish_fts_intent(vector_w.ingest_journal_path(), &pending.generation)?;
+                        commits_since_compaction += 1;
+                        if commits_since_compaction >= COMPACT_EVERY_COMMITS {
+                            // Still under the lease, with no pending intent.
+                            // A failure only postpones compaction.
+                            match vector_w.compact_fragments().await {
+                                Ok(()) => commits_since_compaction = 0,
+                                Err(error) => eprintln!("[index] compaction postponed: {error:#}"),
+                            }
+                            if let Some(log) = &log { log.step("compacted_fragments", serde_json::Value::Null); }
+                        }
                     }
 
                     let write_time_ms = write_start.elapsed().as_millis() as u64;

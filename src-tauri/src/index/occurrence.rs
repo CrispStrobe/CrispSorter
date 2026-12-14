@@ -34,6 +34,10 @@ pub(crate) struct OccurrencePlan {
     pub(super) preserved: Vec<RecordBatch>,
     pub(super) identity_map: Vec<(SourceOccurrence, SourceOccurrence)>,
     pub(super) member_roots: BTreeSet<SourceOccurrence>,
+    /// No stored row matched any identity or deletion under the writer lease,
+    /// so the replacement filter selects nothing and a plain append commits
+    /// exactly what the merge would, without joining the whole table.
+    pub(super) append_only: bool,
 }
 
 type Scope = (String, String);
@@ -398,12 +402,14 @@ impl LocalIndex {
         for batch in &preserved { for row in 0..batch.num_rows() { receipts.insert(string_at(batch, "id", row)); } }
         let mut filters = affected.iter().map(|id| format!("doc_id = '{}'", id.replace('\'', "''"))).collect::<Vec<_>>();
         filters.extend(chunks.iter().map(|chunk| SourceOccurrence::from_chunk(chunk).filter()));
+        let append_only = affected.is_empty() && preserved.is_empty();
         Ok(OccurrencePlan {
             doc_ids: input_order.iter().map(|id| resolved.get(id).cloned().context("Missing source result identity")).collect::<Result<_>>()?,
             replace_ids: replace_ids.into_iter().collect(), receipt_rows: receipts.into_iter().collect(), absent_occurrences,
             preserved_inputs: fts_from_rows(&preserved)?, preserved,
             identity_map,
             member_roots,
+            append_only,
             filter: if filters.is_empty() { "false".into() } else { format!("({})", filters.join(" OR ")) },
         })
     }
@@ -415,7 +421,11 @@ impl LocalIndex {
             batches.push(chunks_to_record_batch(chunks, self.dims, &self.schema)?);
         }
         if batches.is_empty() { self.table.delete(&plan.filter).await?; }
-        else {
+        else if plan.append_only {
+            // One atomic Lance version, like the merge below.
+            let reader = arrow_array::RecordBatchIterator::new(batches.into_iter().map(Ok), self.schema.clone());
+            self.table.add(reader).execute().await.context("committing new source occurrences")?;
+        } else {
             let reader = arrow_array::RecordBatchIterator::new(batches.into_iter().map(Ok), self.schema.clone());
             let mut merge = self.table.merge_insert(&["id", "metadata_json"]);
             merge.when_not_matched_insert_all().when_not_matched_by_source_delete(Some(plan.filter));
