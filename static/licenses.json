@@ -3,8 +3,8 @@
   "counts": {
     "frontend": 20,
     "backend": 1143,
-    "native": 1,
-    "total": 1164
+    "native": 2,
+    "total": 1165
   },
   "licenses": [
     {
@@ -4086,6 +4086,14 @@
       "author": "johannesvollmer <contact@johannesvollmer.com>",
       "link": "https://github.com/johannesvollmer/lebe",
       "source": "Backend"
+    },
+    {
+      "name": "legacy-doc-parser.js (legacy Word and WordPerfect text)",
+      "version": "0.1.0",
+      "license": "MPL-2.0",
+      "author": "CrispStrobe",
+      "source": "Native",
+      "link": "https://github.com/CrispStrobe/legacy-doc-parser"
     },
     {
       "name": "levenshtein_automata",

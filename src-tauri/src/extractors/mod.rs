@@ -93,6 +93,7 @@ pub mod feed;
 pub mod html;
 pub(crate) mod image_input;
 pub mod layout;
+pub mod legacy_doc_js;
 pub mod math_ocr;
 pub mod ocr;
 pub mod ocr_crispembed;
@@ -210,6 +211,7 @@ pub fn office_native_ext(ext: &str) -> bool {
     let lower = ext.to_ascii_lowercase();
     matches!(lower.as_str(), "dotx" | "dotm")
         || (anydoc_conv::is_available() && anydoc_conv::ANYDOC_ONLY_EXTS.contains(&lower.as_str()))
+        || legacy_doc_js::handles_ext(&lower)
 }
 
 pub fn supported(ext: &str) -> bool {
@@ -218,6 +220,9 @@ pub fn supported(ext: &str) -> bool {
     // behind them was actually compiled in — otherwise a scan would queue
     // files that every extractor then refuses.
     if anydoc_conv::is_available() && anydoc_conv::ANYDOC_ONLY_EXTS.contains(&lower.as_str()) {
+        return true;
+    }
+    if legacy_doc_js::handles_ext(&lower) {
         return true;
     }
     matches!(
@@ -1370,6 +1375,10 @@ fn extract_text_from_path_with_opts_inner(
             eprintln!("[pptx] native reader failed ({e:#}); trying anydoc");
             anydoc_conv::extract(path, &ext)
         }),
+        // Word 97-2003 `.doc`/`.dot`, Word for DOS, Windows Write and
+        // WordPerfect through the embedded legacy-doc-parser.js; the leading
+        // bytes pick the reader, and anydoc stays the `.doc` fallback.
+        e if legacy_doc_js::handles_ext(e) => legacy_doc_js::extract(path, &ext, opts.anydoc),
         // PowerPoint / spreadsheets / OpenDocument / RTF / legacy
         // `.doc`. Nothing native reads these, so this arm is purely
         // additive — before it, they fell to the `no extractor` arm and

@@ -14,3 +14,5 @@ tests/results/ocr-studio/combined-text-5382/*.log -text -whitespace
 # Hashed native and UI evidence must retain its original bytes on all platforms.
 tests/results/ocr-studio/** -text -whitespace
 tests/results/ocr-ios-shell/** -text -whitespace
+# The vendored legacy-doc-parser.js release files are checked against their SHA-256.
+/src-tauri/resources/legacy-doc-parser/** -text -whitespace
