@@ -66,11 +66,12 @@ pub fn collect_files(root: &Path, follow_symlinks: bool) -> WalkReport {
             // Canonical paths are only needed (and only paid for) when links
             // can make one file reachable under several names.
             match std::fs::canonicalize(&path) {
-                Ok(canonical) if !seen.insert(canonical) => {
-                    report.duplicate_links += 1;
-                    continue;
+                Ok(canonical) => {
+                    if !seen.insert(canonical) {
+                        report.duplicate_links += 1;
+                        continue;
+                    }
                 }
-                Ok(_) => {}
                 Err(_) => {
                     report.unreadable += 1;
                     continue;
