@@ -17,6 +17,7 @@
     import OcrModelsSettings from './ocr/OcrModelsSettings.svelte';
     import { listConsented, revokeConsent, providerDisplayName } from '$lib/llm/thirdPartyConsent';
     import { buildLicenseConsentDialog, type ModelLicenseInfo } from '$lib/licenseConsentMessage';
+    import { loadFollowSymlinks } from '$lib/index/folderWalk';
     import {
         resolveSecret,
         bulkSetSecrets,
@@ -376,7 +377,9 @@
         try {
             const selected = await openDialog({ directory: true, multiple: false });
             if (selected) {
-                l1Result = await invoke<{ scanned: number; written: number }>('index_l1_only_scan', { path: selected });
+                l1Result = await invoke<{ scanned: number; written: number }>('index_l1_only_scan', {
+                    path: selected, followSymlinks: await loadFollowSymlinks(),
+                });
             }
         } catch (e: any) {
             purgeError = String(e);

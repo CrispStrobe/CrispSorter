@@ -2203,6 +2203,9 @@ enum CatalogCmd {
         /// Save successfully observed files despite scan errors; retain the JSON report.
         #[arg(long)]
         allow_partial: bool,
+        /// Follow symbolic links and junctions inside folders (off by default).
+        #[arg(long)]
+        follow_symlinks: bool,
     },
     /// Read a .caf file's header-only metadata.
     Info {
@@ -2343,8 +2346,8 @@ fn run_on_current_stack() -> ExitCode {
         Command::Version => cmd_version(cli.format),
         Command::Doctor => cmd_doctor(cli.format),
         Command::Catalog { cmd } => match cmd {
-            CatalogCmd::Scan { folder, out, hash, max_size, allow_partial } => {
-                cmd_catalog_scan(cli.format, folder, out, hash, max_size, allow_partial)
+            CatalogCmd::Scan { folder, out, hash, max_size, allow_partial, follow_symlinks } => {
+                cmd_catalog_scan(cli.format, folder, out, hash, max_size, allow_partial, follow_symlinks)
             }
             CatalogCmd::Info { path } => cmd_catalog_info(cli.format, path),
             CatalogCmd::Browse { path, filter, limit } => {
@@ -2998,11 +3001,12 @@ fn cmd_catalog_scan(
     hash: Option<String>,
     max_size: Option<u64>,
     allow_partial: bool,
+    follow_symlinks: bool,
 ) -> Result<(), String> {
     let opts = crate::catalog::scan::ScanOptions {
         hash: hash.as_deref().map(str::parse::<crate::catalog::scan::HashAlgo>).transpose()?,
         max_size_bytes: max_size,
-        follow_symlinks: false,
+        follow_symlinks,
     };
     eprintln!("scanning {}…", folder.display());
     let report = crate::catalog::scan::scan_dir_with_report(&folder, opts).map_err(|e| e.to_string())?;
@@ -3352,6 +3356,10 @@ enum IndexCmd {
         /// Owner UUID. Default: nil (single-user install).
         #[arg(long)]
         owner_id: Option<String>,
+        /// Follow symbolic links and junctions inside folders. Off by default:
+        /// links can loop, leave the folder or index a file twice.
+        #[arg(long)]
+        follow_symlinks: bool,
         /// Extract and index full text without loading an embedding model.
         #[arg(long)]
         text_only: bool,
@@ -3497,6 +3505,9 @@ enum IndexCmd {
     L1Only {
         /// Root path to scan (recursively).
         path: PathBuf,
+        /// Follow symbolic links and junctions inside folders (off by default).
+        #[arg(long)]
+        follow_symlinks: bool,
         /// Owner UUID to stamp on every row.
         #[arg(long, default_value = "")]
         owner_id: String,
@@ -3668,18 +3679,20 @@ fn collect_ingest_files(
     paths: &[PathBuf],
     ext_filter: &[String],
     max_bytes: Option<u64>,
+    follow_symlinks: bool,
 ) -> Result<(Vec<PathBuf>, usize), String> {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut missing: Vec<&PathBuf> = Vec::new();
     for path in paths {
         if path.is_dir() {
-            for entry in jwalk::WalkDir::new(path)
-                .into_iter()
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().is_file())
-            {
-                files.push(entry.path().to_path_buf());
+            let walk = crate::fs_walk::collect_files(path, follow_symlinks);
+            if walk.skipped_links > 0 {
+                eprintln!("{} symbolic link(s) not followed in {} (use --follow-symlinks)", walk.skipped_links, path.display());
             }
+            if walk.unreadable > 0 {
+                eprintln!("warning: {} entr(ies) in {} could not be read", walk.unreadable, path.display());
+            }
+            files.extend(walk.files);
         } else if path.exists() {
             files.push(path.clone());
         } else {
@@ -4450,6 +4463,7 @@ async fn cmd_index_async(
         IndexCmd::Ingest {
             paths,
             owner_id,
+            follow_symlinks,
             text_only,
             text_batch_size,
             prepare_jobs,
@@ -4506,7 +4520,7 @@ async fn cmd_index_async(
             // the path does not exist.
             // The count is reported inside the helper; the handler only needs
             // the work-list.
-            let (files, _skipped) = collect_ingest_files(&paths, &ext_filter, max_bytes)?;
+            let (files, _skipped) = collect_ingest_files(&paths, &ext_filter, max_bytes, follow_symlinks)?;
             eprintln!(
                 "ingesting {} file(s)… (ocr: {})",
                 files.len(),
@@ -5136,7 +5150,7 @@ async fn cmd_index_async(
             }
         }
 
-        IndexCmd::L1Only { path, owner_id } => {
+        IndexCmd::L1Only { path, owner_id, follow_symlinks } => {
             // Walk `path` recursively; for each file: compute sha256 + L1
             // metadata and write a thin manifest row.  If cloud-backup push
             // is configured, also enqueue `cb_manifest_push` +
@@ -5171,12 +5185,7 @@ async fn cmd_index_async(
             let mut total_written = 0usize;
             let mut total_enqueued = 0usize;
 
-            for entry in jwalk::WalkDir::new(&path)
-                .into_iter()
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().is_file())
-            {
-                let fp = entry.path();
+            for fp in crate::fs_walk::collect_files(&path, follow_symlinks).files {
                 total_scanned += 1;
 
                 let meta = match std::fs::metadata(&fp) {
@@ -10880,6 +10889,9 @@ enum BatchCmd {
         /// Append to an existing job instead of creating a new one.
         #[arg(long)]
         job_id: Option<String>,
+        /// Follow symbolic links and junctions inside folders (off by default).
+        #[arg(long)]
+        follow_symlinks: bool,
     },
     /// List ingest jobs and their file counts.
     List {
@@ -10956,7 +10968,7 @@ fn default_move() -> String { "move".to_owned() }
 fn cmd_batch(out: OutFormat, data_dir: Option<PathBuf>, cmd: BatchCmd) -> Result<(), String> {
     let data_dir = resolve_data_dir(data_dir)?;
     match cmd {
-        BatchCmd::Add { paths, level, job_id } => {
+        BatchCmd::Add { paths, level, job_id, follow_symlinks } => {
             let queue = crate::jobs::JobQueue::open_or_create(&data_dir)
                 .map_err(|e| e.to_string())?;
 
@@ -10964,13 +10976,9 @@ fn cmd_batch(out: OutFormat, data_dir: Option<PathBuf>, cmd: BatchCmd) -> Result
             let mut files: Vec<crate::jobs::FileEntry> = Vec::new();
             for p in &paths {
                 if p.is_dir() {
-                    for entry in jwalk::WalkDir::new(p)
-                        .into_iter()
-                        .filter_map(|e| e.ok())
-                        .filter(|e| e.file_type().is_file())
-                    {
+                    for path in crate::fs_walk::collect_files(p, follow_symlinks).files {
                         files.push(crate::jobs::FileEntry {
-                            file_path: entry.path().to_string_lossy().into_owned(),
+                            file_path: path.to_string_lossy().into_owned(),
                             doc_id: None,
                             target_level: level,
                         });
@@ -12660,7 +12668,7 @@ mod tests {
         // path must cost nothing. It used to be discovered only after the
         // model download.
         let missing = std::env::temp_dir().join("crispsorter-does-not-exist-xyzzy");
-        let err = super::collect_ingest_files(&[missing.clone()], &[], None)
+        let err = super::collect_ingest_files(&[missing.clone()], &[], None, false)
             .expect_err("a path that does not exist must be an error");
         assert!(err.contains("not found"), "error should say so: {err}");
         assert!(
@@ -12683,7 +12691,7 @@ mod tests {
         std::fs::write(dir.join("~$b.docx"), b"x").unwrap();
 
         // No filter: both real files, lock file dropped.
-        let (files, skipped) = super::collect_ingest_files(&[dir.clone()], &[], None).unwrap();
+        let (files, skipped) = super::collect_ingest_files(&[dir.clone()], &[], None, false).unwrap();
         assert_eq!(files.len(), 2, "got {files:?}");
         assert_eq!(skipped, 1, "the ~$ lock file should be skipped");
         assert!(
@@ -12693,17 +12701,17 @@ mod tests {
 
         // Extension filter narrows it.
         let (files, _) =
-            super::collect_ingest_files(&[dir.clone()], &["pdf".to_string()], None).unwrap();
+            super::collect_ingest_files(&[dir.clone()], &["pdf".to_string()], None, false).unwrap();
         assert_eq!(files.len(), 1);
 
         // A filter that excludes everything is an error, not a silent success
         // — otherwise a typo'd --ext looks like an empty corpus.
-        let err = super::collect_ingest_files(&[dir.clone()], &["xyz".to_string()], None)
+        let err = super::collect_ingest_files(&[dir.clone()], &["xyz".to_string()], None, false)
             .expect_err("excluding everything must error");
         assert!(err.contains("excluded"), "error should explain why: {err}");
 
         // Same for a size cap that excludes everything.
-        let err = super::collect_ingest_files(&[dir.clone()], &[], Some(0))
+        let err = super::collect_ingest_files(&[dir.clone()], &[], Some(0), false)
             .expect_err("a 0-byte cap excludes everything");
         assert!(err.contains("no files to ingest"), "{err}");
 
