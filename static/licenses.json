@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-11-21T11:00:07.784Z",
+  "generatedAt": "2026-12-14T10:50:47.875Z",
   "counts": {
     "frontend": 20,
-    "backend": 1152,
+    "backend": 1143,
     "native": 1,
-    "total": 1173
+    "total": 1164
   },
   "licenses": [
     {
@@ -1105,7 +1105,7 @@
     },
     {
       "name": "cfg_aliases",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "license": "MIT",
       "author": "Zicklag <zicklag@katharostech.com>",
       "link": "https://github.com/katharostech/cfg_aliases",
@@ -1513,7 +1513,7 @@
     },
     {
       "name": "crispsorter",
-      "version": "0.15.4",
+      "version": "0.15.7",
       "license": "AGPL-3.0-or-later",
       "author": "CrispSorter contributors",
       "link": "https://crates.io/crates/crispsorter",
@@ -8481,14 +8481,6 @@
     },
     {
       "name": "windows_aarch64_gnullvm",
-      "version": "0.48.5",
-      "license": "Apache-2.0 OR MIT",
-      "author": "Microsoft",
-      "link": "https://github.com/microsoft/windows-rs",
-      "source": "Backend"
-    },
-    {
-      "name": "windows_aarch64_gnullvm",
       "version": "0.52.6",
       "license": "Apache-2.0 OR MIT",
       "author": "Microsoft",
@@ -8513,14 +8505,6 @@
     },
     {
       "name": "windows_aarch64_msvc",
-      "version": "0.48.5",
-      "license": "Apache-2.0 OR MIT",
-      "author": "Microsoft",
-      "link": "https://github.com/microsoft/windows-rs",
-      "source": "Backend"
-    },
-    {
-      "name": "windows_aarch64_msvc",
       "version": "0.52.6",
       "license": "Apache-2.0 OR MIT",
       "author": "Microsoft",
@@ -8538,14 +8522,6 @@
     {
       "name": "windows_i686_gnu",
       "version": "0.42.2",
-      "license": "Apache-2.0 OR MIT",
-      "author": "Microsoft",
-      "link": "https://github.com/microsoft/windows-rs",
-      "source": "Backend"
-    },
-    {
-      "name": "windows_i686_gnu",
-      "version": "0.48.5",
       "license": "Apache-2.0 OR MIT",
       "author": "Microsoft",
       "link": "https://github.com/microsoft/windows-rs",
@@ -8593,14 +8569,6 @@
     },
     {
       "name": "windows_i686_msvc",
-      "version": "0.48.5",
-      "license": "Apache-2.0 OR MIT",
-      "author": "Microsoft",
-      "link": "https://github.com/microsoft/windows-rs",
-      "source": "Backend"
-    },
-    {
-      "name": "windows_i686_msvc",
       "version": "0.52.6",
       "license": "Apache-2.0 OR MIT",
       "author": "Microsoft",
@@ -8625,14 +8593,6 @@
     },
     {
       "name": "windows_x86_64_gnu",
-      "version": "0.48.5",
-      "license": "Apache-2.0 OR MIT",
-      "author": "Microsoft",
-      "link": "https://github.com/microsoft/windows-rs",
-      "source": "Backend"
-    },
-    {
-      "name": "windows_x86_64_gnu",
       "version": "0.52.6",
       "license": "Apache-2.0 OR MIT",
       "author": "Microsoft",
@@ -8657,14 +8617,6 @@
     },
     {
       "name": "windows_x86_64_gnullvm",
-      "version": "0.48.5",
-      "license": "Apache-2.0 OR MIT",
-      "author": "Microsoft",
-      "link": "https://github.com/microsoft/windows-rs",
-      "source": "Backend"
-    },
-    {
-      "name": "windows_x86_64_gnullvm",
       "version": "0.52.6",
       "license": "Apache-2.0 OR MIT",
       "author": "Microsoft",
@@ -8682,14 +8634,6 @@
     {
       "name": "windows_x86_64_msvc",
       "version": "0.42.2",
-      "license": "Apache-2.0 OR MIT",
-      "author": "Microsoft",
-      "link": "https://github.com/microsoft/windows-rs",
-      "source": "Backend"
-    },
-    {
-      "name": "windows_x86_64_msvc",
-      "version": "0.48.5",
       "license": "Apache-2.0 OR MIT",
       "author": "Microsoft",
       "link": "https://github.com/microsoft/windows-rs",
@@ -8889,14 +8833,6 @@
     },
     {
       "name": "windows-sys",
-      "version": "0.48.0",
-      "license": "Apache-2.0 OR MIT",
-      "author": "Microsoft",
-      "link": "https://github.com/microsoft/windows-rs",
-      "source": "Backend"
-    },
-    {
-      "name": "windows-sys",
       "version": "0.52.0",
       "license": "Apache-2.0 OR MIT",
       "author": "Microsoft",
@@ -8930,14 +8866,6 @@
     {
       "name": "windows-targets",
       "version": "0.42.2",
-      "license": "Apache-2.0 OR MIT",
-      "author": "Microsoft",
-      "link": "https://github.com/microsoft/windows-rs",
-      "source": "Backend"
-    },
-    {
-      "name": "windows-targets",
-      "version": "0.48.5",
       "license": "Apache-2.0 OR MIT",
       "author": "Microsoft",
       "link": "https://github.com/microsoft/windows-rs",
