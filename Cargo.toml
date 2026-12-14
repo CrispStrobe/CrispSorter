@@ -91,3 +91,15 @@ opt-level = 1
 # (much cheaper than fat LTO). Codegen-units left at default (16) to
 # keep release builds reasonable on CI.
 lto = "thin"
+
+# Fast local test builds of the desktop app: release optimisation without
+# LTO, with incremental compilation and many codegen units, so a change to
+# the app crate rebuilds in minutes instead of a full release link.
+#   npm run tauri -- build --no-bundle --features "..." -- --profile local
+# Output: target/local/. The first build compiles every dependency once.
+# Not for distribution: release builds keep LTO.
+[profile.local]
+inherits = "release"
+lto = "off"
+incremental = true
+codegen-units = 256
