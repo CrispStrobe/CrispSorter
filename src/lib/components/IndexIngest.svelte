@@ -38,6 +38,8 @@
     } from 'lucide-svelte';
     import { extractText, usesNativePathExtraction, AUDIO_EXTENSIONS, MULTIMODAL_EXTENSIONS } from '$lib/extractors/index';
     import { extractionIngestContent, type ContainerIngestContent } from '$lib/extractors/container';
+    import { loadSavedOcrPolicy } from '$lib/extractors/ocrSettings';
+    import { applyNativeOutcomes, nativeIndexCandidates, type NativeIngestOutcome } from '$lib/index/nativeBatch';
     import IndexSearch from './IndexSearch.svelte';
     import BackgroundIngestStatus from './BackgroundIngestStatus.svelte';
     import TagCloud from './TagCloud.svelte';
@@ -1626,7 +1628,9 @@
         abortCtrl = new AbortController();
         const signal = abortCtrl.signal;
 
-        const INGEST_BATCH_SIZE = 16;
+        // Native rows commit as one verified batch; webview fallbacks still
+        // flush together after the native pass.
+        const INGEST_BATCH_SIZE = 64;
 
         type PendingWrite = {
             rowId: number;
@@ -1645,6 +1649,8 @@
         try {
             if (!(await ensureIndexReady(true))) { operation.fail(); return; }
             await beginQueuedRun(jobId);
+            // Read once per run; a failure to read it keeps PDFs on the OCR-capable path.
+            const ocrEnabled = await loadSavedOcrPolicy().then(policy => policy.enabled, () => true);
             while (!signal.aborted) {
                 if (paused && !wasPaused) { wasPaused = true; operation.stage('paused', { completed, failed }, 'info'); }
                 while (paused && !signal.aborted) await new Promise(r => setTimeout(r, 200));
@@ -1660,7 +1666,40 @@
                 const pendingWrites: PendingWrite[] = [];
                 const errored: { rowId: number; error: string }[] = [];
 
-                for (const qf of batch) {
+                // Native pass: parallel fingerprinting and extraction in Rust,
+                // one verified commit. Anything it does not take keeps the
+                // existing per-file path below.
+                let webviewFiles = batch;
+                const nativeFiles = nativeIndexCandidates(batch, ocrEnabled);
+                if (nativeFiles.length > 0 && !signal.aborted) {
+                    for (const qf of nativeFiles) updateEntry(String(qf.rowId), { status: 'extracting', error: undefined });
+                    let outcomes: NativeIngestOutcome[] = [];
+                    try {
+                        const response = await invoke<NativeIngestOutcome[]>('index_ingest_native_batch', {
+                            files: nativeFiles.map(qf => ({ rowId: qf.rowId, path: qf.filePath })),
+                        });
+                        if (Array.isArray(response)) outcomes = response;
+                    } catch (error) {
+                        // Older backends or transient failures: the webview path handles the rows.
+                        logWarn(`Native indexing unavailable; using the standard path: ${error}`);
+                    }
+                    const native = applyNativeOutcomes(batch, outcomes);
+                    for (const { file, docId } of native.indexed) {
+                        if (docId) await invoke('jobs_set_doc_id', { rowId: file.rowId, docId });
+                    }
+                    if (native.indexed.length > 0) {
+                        await invoke('jobs_mark_done', { jobId, rowIds: native.indexed.map(({ file }) => file.rowId) });
+                        for (const { file, chunks } of native.indexed) updateEntry(String(file.rowId), { status: 'done', chunks });
+                        completed += native.indexed.length;
+                    }
+                    for (const { file, error } of native.errored) {
+                        errored.push({ rowId: file.rowId, error });
+                        updateEntry(String(file.rowId), { status: 'error', error });
+                    }
+                    webviewFiles = native.rest;
+                }
+
+                for (const qf of webviewFiles) {
                     if (signal.aborted) break;
 
                     const parts = qf.filePath.replace(/\\/g, '/').split('/');

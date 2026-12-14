@@ -1173,17 +1173,20 @@ async fn ingest_one_inner(item: &PendingIngest, app: &AppHandle, log:&crate::ope
                 }
             }
 
-            log.step("verifying_source",serde_json::Value::Null);
-            let verified_hash = tokio::task::spawn_blocking({
-                let p = p.clone();
-                move || hash_source(&p)
-            }).await.map_err(|e| format!("source verification task: {e}"))?
-                .map_err(|e| format!("verifying {}: {e}", p.display()))?;
-            if verified_hash != raw.source_hash {
-                return Err(format!("{} changed during extraction; the previous index is retained. Retry the file.", p.display()));
-            }
             if raw.full_text.trim().is_empty()
                 && raw.embedding_vit.is_none() && raw.embedding_omni.is_none() && raw.container.is_none() {
+                // The failure record has no writer-side source receipt, so
+                // verify here. Committed documents are re-verified by the
+                // writer under its lease, which makes a second read redundant.
+                log.step("verifying_source",serde_json::Value::Null);
+                let verified_hash = tokio::task::spawn_blocking({
+                    let p = p.clone();
+                    move || hash_source(&p)
+                }).await.map_err(|e| format!("source verification task: {e}"))?
+                    .map_err(|e| format!("verifying {}: {e}", p.display()))?;
+                if verified_hash != raw.source_hash {
+                    return Err(format!("{} changed during extraction; the previous index is retained. Retry the file.", p.display()));
+                }
                 let message = "No searchable text was extracted. Metadata is retained; enable OCR or adjust extraction settings and retry.";
                 pipeline.ingest_l2_row(
                     doc_id, raw.location_uri, raw.owner_id, raw.filename,

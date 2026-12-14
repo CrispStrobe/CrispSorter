@@ -8,6 +8,7 @@ pub mod fts_query;
 pub mod synonyms;
 pub mod hf_prefetch;
 pub mod ingest;
+pub mod native_batch;
 pub mod container_ingest;
 pub mod container_extract;
 #[path = "../../../shared/source_identity.rs"]

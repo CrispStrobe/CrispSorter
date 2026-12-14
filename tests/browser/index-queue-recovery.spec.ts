@@ -227,6 +227,48 @@ test('a source changed during extraction never reaches the index writer', async 
     expect(await queueCalls(page, 'index_ingest_batch')).toHaveLength(0);
 });
 
+test('native batches index text formats without copying their bytes into the webview', async ({ page }) => {
+    await seedQueue(page, [
+        { name: 'native.md', status: 'pending' }, { name: 'fallback.txt', status: 'pending' },
+        { name: 'broken.docx', status: 'pending' }, { name: 'plain.txt', status: 'pending' },
+    ]);
+    await page.evaluate(() => {
+        const root = window as any;
+        const original = root.__TAURI_INTERNALS__.invoke;
+        root.__nativeRequests = [];
+        root.__webviewReads = [];
+        root.__TAURI_INTERNALS__.invoke = async (command: string, args: any, options: any) => {
+            if (command === 'plugin:fs|read_file') root.__webviewReads.push(args.path);
+            if (command === 'index_ingest_native_batch') {
+                root.__nativeRequests.push(args);
+                return args.files.map((file: any) => file.path.endsWith('native.md') || file.path.endsWith('plain.txt')
+                    ? { rowId: file.rowId, status: 'indexed', docId: `native-${file.path}`, chunks: 2, error: null }
+                    : file.path.endsWith('broken.docx')
+                        ? { rowId: file.rowId, status: 'error', docId: null, chunks: 0, error: 'Source changed before index commit' }
+                        : { rowId: file.rowId, status: 'fallback', docId: null, chunks: 0, error: 'No native text layer' });
+            }
+            return original(command, args, options);
+        };
+    });
+    await page.getByRole('button', { name: 'L3', exact: true }).click();
+    await page.getByRole('button', { name: /L3 Volltext-Indexierung/ }).click();
+    await expect(page.locator('.stats-bar')).toContainText('1 Fehler');
+    const requests = await page.evaluate(() => (window as any).__nativeRequests);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].files.map((file: any) => file.path)).toEqual(
+        ['/fixtures/native.md', '/fixtures/fallback.txt', '/fixtures/broken.docx', '/fixtures/plain.txt']);
+    // Natively indexed rows are acknowledged with their committed identities.
+    const rows = await page.evaluate(() => (window as any).__queueRows.map((row: any) => [row.filePath, row.status, row.docId]));
+    expect(rows).toContainEqual(['/fixtures/native.md', 'done', 'native-/fixtures/native.md']);
+    expect(rows).toContainEqual(['/fixtures/plain.txt', 'done', 'native-/fixtures/plain.txt']);
+    expect(rows).toContainEqual(['/fixtures/broken.docx', 'error', null]);
+    expect(rows).toContainEqual(['/fixtures/fallback.txt', 'done', 'committed-/fixtures/fallback.txt']);
+    // Only the fallback row was read into the webview and written by the previous path.
+    expect(await page.evaluate(() => (window as any).__webviewReads)).toEqual(['/fixtures/fallback.txt']);
+    const inputs = (await queueCalls(page, 'index_ingest_batch')).flatMap((call: any) => call.args.inputs);
+    expect(inputs.map((input: any) => input.locationUri)).toEqual(['/fixtures/fallback.txt']);
+});
+
 test('ZIP indexing keeps member coverage labels and verifies source bytes without a webview copy', async ({ page }) => {
     await seedQueue(page, [{ name: 'research.zip', status: 'pending', text: 'Fixture archive bytes' }]);
     await page.evaluate(() => {
