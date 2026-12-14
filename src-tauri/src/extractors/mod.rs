@@ -2347,6 +2347,31 @@ mod tests {
     }
 
     #[test]
+    fn publishing_and_mail_formats_dispatch_to_their_readers() {
+        for ext in ["msg", "idml", "indd", "indt", "eps", "ps", "srt", "MSG"] { assert!(supported(ext), "{ext}"); }
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, bytes: &[u8]| { let path = dir.path().join(name); std::fs::write(&path, bytes).unwrap(); path };
+        let opts = || ExtractOptions::default();
+        let idml = write("heft.IDML", &idml::synthetic_idml(&[("a", "<Content>Programmheft Herbst</Content>")], &["a"], None));
+        let doc = extract_text_from_path_with_opts(&idml, opts()).unwrap();
+        assert_eq!(doc.ext, "idml");
+        assert!(doc.full_text.contains("Programmheft Herbst"));
+        let eps = write("poster.eps", &eps::synthetic_eps(None));
+        let doc = extract_text_from_path_with_opts(&eps, opts()).unwrap();
+        assert!(doc.full_text.contains("Sommerfest im Park"));
+        let indd = write("flyer.indd", &indd::synthetic_indd("Flyer", None));
+        let doc = extract_text_from_path_with_opts(&indd, opts()).unwrap();
+        assert_eq!(doc.ext, "indd");
+        assert!(doc.tags.contains(&"extraction:metadata-only".into()));
+        let msg = write("mail.msg", &msg::fixtures::message(msg::fixtures::Options { body: Some("Siehe Anhang."), html: None, rtf: None, attachments: true }));
+        let doc = extract_text_from_path_with_opts(&msg, opts()).unwrap();
+        assert_eq!(doc.ext, "msg");
+        assert_eq!(doc.members.len(), 2);
+        let txt = write("legacy.txt", b"Gr\xfc\xdfe aus K\xf6ln");
+        assert_eq!(extract_text_from_path_with_opts(&txt, opts()).unwrap().full_text, "Grüße aus Köln");
+    }
+
+    #[test]
     fn ext_is_lowercased_on_dispatch() {
         let tmp = tempfile::TempDir::new().unwrap();
         let p = tmp.path().join("FILE.TXT");
