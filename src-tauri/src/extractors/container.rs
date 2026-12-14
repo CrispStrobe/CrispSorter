@@ -123,7 +123,9 @@ pub fn kind_for_extension(extension: &str) -> Option<ContainerKind> {
     match extension.to_ascii_lowercase().as_str() {
         "zip" => Some(ContainerKind::Zip), "tar" => Some(ContainerKind::Tar),
         "gz" | "gzip" | "tgz" => Some(ContainerKind::Gzip), "7z" => Some(ContainerKind::Sevenz),
-        "eml" => Some(ContainerKind::Email), "mbox" => Some(ContainerKind::Mailbox), _ => None,
+        // Outlook `.msg` shares the email container kind; decode() tells the
+        // two apart by their bytes, not their names.
+        "eml" | "msg" => Some(ContainerKind::Email), "mbox" => Some(ContainerKind::Mailbox), _ => None,
     }
 }
 
@@ -153,6 +155,7 @@ pub(crate) fn next_occurrence(names: &mut std::collections::BTreeMap<String, u32
 fn decode(path: &Path, name: &str, kind: ContainerKind, depth: usize, budget: &mut Budget) -> Result<DecodedContainer> {
     ensure!(depth < budget.limits.depth, "Container nesting depth exceeds the shared limit");
     match kind {
+        ContainerKind::Email if super::msg::is_cfb(path) => super::msg::decode_container(path, depth, budget),
         ContainerKind::Email => super::eml::decode_container(path, depth, budget),
         ContainerKind::Mailbox => super::eml::decode_mailbox(path, depth, budget),
         _ => super::container_formats::decode(path, name, kind, depth, budget),
@@ -209,7 +212,7 @@ where A: Fn(&str) -> bool, F: FnMut(&Path) -> Result<ExtractedDocument> {
         } else if let Some(child_kind) = staged.kind_hint.or_else(|| kind_for_extension(&ext)) {
             walk(staged.file.path(), &staged.entry.name, child_kind, &entries, budget, accepts, extract_leaf, members)?
         } else if accepts(&ext) {
-            if matches!(ext.as_str(), "docx" | "epub" | "pptx") {
+            if matches!(ext.as_str(), "docx" | "epub" | "pptx" | "idml") {
                 super::archive::verify_document_package_shared(staged.file.path(), budget)?;
             }
             let mut doc = extract_leaf(staged.file.path()).with_context(|| format!("Extracting container member {}", staged.entry.name))?;
@@ -230,7 +233,7 @@ where A: Fn(&str) -> bool, F: FnMut(&Path) -> Result<ExtractedDocument> {
         own.full_text = format!("Container: {name}\n{extracted} directly readable members. Coverage is recorded with this source.\n");
     }
     budget.charge_text(&own.full_text)?;
-    own.ext = match kind { ContainerKind::Email => "eml".into(), ContainerKind::Mailbox => "mbox".into(), _ => extension(name) };
+    own.ext = match kind { ContainerKind::Email if extension(name) == "msg" => "msg".into(), ContainerKind::Email => "eml".into(), ContainerKind::Mailbox => "mbox".into(), _ => extension(name) };
     own.tags.push(format!("extraction:container-{}", match kind { ContainerKind::Zip => "zip", ContainerKind::Tar => "tar", ContainerKind::Gzip => "gzip", ContainerKind::Sevenz => "7z", ContainerKind::Email => "email", ContainerKind::Mailbox => "mailbox" }));
     Ok(own)
 }

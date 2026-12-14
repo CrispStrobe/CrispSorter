@@ -71,6 +71,15 @@ anydoc           = { version = "=0.2.5", optional = true }
 html2text        = "0.16.7"
 scraper          = { version = "=0.25.0", default-features = false }
 encoding_rs      = "=0.8.35"
+# Statistical charset detection for plain text without a BOM or declaration
+# (Windows-1252, ISO-8859-x, Shift_JIS, …). Apache-2.0 OR MIT.
+chardetng        = "1.0"
+# Compound File Binary reader for Outlook `.msg` messages. Already in the
+# graph through anydoc; MIT/Apache-2.0.
+cfb              = "0.14"
+# Per-page PDF classification (scanned / text / broken encoding) for the OCR
+# page decision. Ships with anydoc anyway, so it rides on that feature. MIT.
+pdf-inspector    = { version = "1.27", optional = true, default-features = false }
 # Bounded MIME parsing and checked, lazy decoding (requires Rust 1.98+).
 mail-parser      = { version = "=1.0.1", features = ["full_encoding"] }
 futures          = "0.3"
@@ -361,7 +370,7 @@ desktop-mas = ["desktop"]
 # .dotx/.odt converted (23/25 .doc; the two failures were a WordPerfect and a
 # Word for DOS file named .doc), with 100% word recall against the reference
 # legacy DOC parser where both produced text and text for 9 files it rejects.
-anydoc = ["dep:anydoc"]
+anydoc = ["dep:anydoc", "dep:pdf-inspector"]
 aitoolkit = []
 # Optional connector for an explicitly configured cloud-backup-compatible API.
 # Desktop builds include the client; no endpoint or credentials are bundled.

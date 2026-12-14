@@ -30,6 +30,10 @@ export const OFFICE_NATIVE_EXTENSIONS = [
     'odt', 'ods', 'odp', 'rtf',
 ] as const;
 
+/** Mail and publishing formats read natively from their path: Outlook
+ *  messages, InDesign packages/binaries (metadata + preview) and PostScript. */
+export const PUBLISHING_NATIVE_EXTENSIONS = ['msg', 'idml', 'indd', 'indt', 'eps', 'epsf', 'epsi', 'ps'] as const;
+
 /** File extensions whose extraction is supported end-to-end. */
 export const SUPPORTED_EXTENSIONS = [
     'pdf', 'docx', 'epub', 'txt', 'md',
@@ -37,11 +41,12 @@ export const SUPPORTED_EXTENSIONS = [
     'zip', 'tar', 'gz', 'gzip', 'tgz', '7z', 'eml', 'mbox', 'pptx',
     'webp', 'png', 'jpg', 'jpeg', 'bmp', 'tif', 'tiff',
     ...OFFICE_NATIVE_EXTENSIONS,
+    ...PUBLISHING_NATIVE_EXTENSIONS,
 ] as const;
 
 /** Formats whose bytes stay in a bounded native document reader. */
 export const ARCHIVE_EXTENSIONS = ['zip', 'tar', 'gz', 'gzip', 'tgz', '7z'] as const;
-const NATIVE_PATH_EXTENSIONS = new Set<string>([...ARCHIVE_EXTENSIONS, 'eml', 'mbox', 'pptx', ...OFFICE_NATIVE_EXTENSIONS]);
+const NATIVE_PATH_EXTENSIONS = new Set<string>([...ARCHIVE_EXTENSIONS, 'eml', 'mbox', 'pptx', ...OFFICE_NATIVE_EXTENSIONS, ...PUBLISHING_NATIVE_EXTENSIONS]);
 
 export function usesNativePathExtraction(filename: string): boolean {
     return NATIVE_PATH_EXTENSIONS.has(filename.split('.').pop()?.toLowerCase() ?? '');
@@ -90,6 +95,20 @@ export function extractionTags(result: ExtractionResult): string[] {
         ? [...new Set(tags.filter((tag): tag is string => typeof tag === 'string').map(tag => tag.trim()).filter(Boolean))] : [];
 }
 
+/** Decode plain text like the native reader: a UTF-8/UTF-16 byte-order mark,
+ *  then strict UTF-8, then Windows-1252 for legacy files that are not UTF-8. */
+export function decodeTextBytes(buffer: ArrayBuffer): string {
+    const bytes = new Uint8Array(buffer);
+    if (bytes[0] === 0xFF && bytes[1] === 0xFE) return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+    if (bytes[0] === 0xFE && bytes[1] === 0xFF) return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+    try {
+        // TextDecoder strips a UTF-8 BOM by default.
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+        return new TextDecoder('windows-1252').decode(bytes);
+    }
+}
+
 /** Extract `#`/`##`/`###` headings from a Markdown string. */
 function headingsFromMarkdown(md: string): string[] {
     return md.split('\n')
@@ -136,7 +155,7 @@ async function extractDocument(
         const { extractArchive } = await import('./archiveExtractor');
         return extractArchive(name, path, options);
     }
-    if (extension && (['eml', 'mbox', 'pptx', ...OFFICE_NATIVE_EXTENSIONS] as string[]).includes(extension)) {
+    if (extension && (['eml', 'mbox', 'pptx', ...OFFICE_NATIVE_EXTENSIONS, ...PUBLISHING_NATIVE_EXTENSIONS] as string[]).includes(extension)) {
         const { extractNativeText } = await import('./nativeTextExtractor');
         return extractNativeText(name, path, options);
     }
@@ -213,13 +232,11 @@ async function extractDocument(
             break;
         }
         case 'txt': {
-            const decoder = new TextDecoder('utf-8');
-            text = decoder.decode(arrayBuffer);
+            text = decodeTextBytes(arrayBuffer);
             break;
         }
         case 'md': {
-            const decoder = new TextDecoder('utf-8');
-            text = decoder.decode(arrayBuffer);
+            text = decodeTextBytes(arrayBuffer);
             markdownText = text;
             headings = headingsFromMarkdown(text);
             break;
