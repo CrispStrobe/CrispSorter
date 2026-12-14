@@ -3285,15 +3285,16 @@ async fn index_skip_all_failed_inner(state: State<'_, AppState>) -> Result<usize
 /// Walk a local directory and write L1 (metadata-only) rows into the
 /// index.  Mirrors the CLI `index l1-only` command for the GUI.
 #[tauri::command]
-pub async fn index_l1_only_scan(state: State<'_, AppState>, path: String, owner_id: Option<String>) -> Result<serde_json::Value, String> {
+pub async fn index_l1_only_scan(state: State<'_, AppState>, path: String, owner_id: Option<String>, follow_symlinks: Option<bool>) -> Result<serde_json::Value, String> {
     let log = crate::operation_log::OperationLog::start("index.l1_scan", serde_json::json!({"surface":"gui"}));
-    let result = index_l1_only_scan_inner(state, path, owner_id).await;
+    let result = index_l1_only_scan_inner(state, path, owner_id, follow_symlinks.unwrap_or(false)).await;
     crate::index::finish_logged(log, result, "scan_failed", |report| serde_json::json!({"files": report["scanned"].as_u64(), "completed": report["written"].as_u64()}))
 }
 
 async fn index_l1_only_scan_inner(state: State<'_, AppState>,
     path: String,
-    owner_id: Option<String>) -> Result<serde_json::Value, String> {
+    owner_id: Option<String>,
+    follow_symlinks: bool) -> Result<serde_json::Value, String> {
     use sha2::{Digest, Sha256};
 
     let data_dir = state.data_dir.lock().await.clone()
@@ -3320,12 +3321,11 @@ async fn index_l1_only_scan_inner(state: State<'_, AppState>,
     let mut total_scanned = 0u64;
     let mut total_written = 0u64;
 
-    for entry in jwalk::WalkDir::new(&root)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-    {
-        let fp = entry.path();
+    let walk_root = root.clone();
+    let walk = tokio::task::spawn_blocking(move || crate::fs_walk::collect_files(&walk_root, follow_symlinks))
+        .await
+        .map_err(|e| format!("folder walk failed: {e}"))?;
+    for fp in walk.files {
         total_scanned += 1;
 
         let meta = match std::fs::metadata(&fp) {

@@ -56,12 +56,14 @@ export async function scanForCatalog<Index>(
     confirm: Confirm,
     root: string,
     text: PartialScanText,
-    options: { hashAlgo?: string | null; maxSizeBytes?: number | null } = {},
+    options: { hashAlgo?: string | null; maxSizeBytes?: number | null; followSymlinks?: boolean } = {},
 ): Promise<{ index: Index; complete: boolean; issues: number } | null> {
     const report = await invoke<ScanReport<Index>>('catalog_scan_dir_report', {
         root,
         hashAlgo: options.hashAlgo ?? null,
         maxSizeBytes: options.maxSizeBytes ?? null,
+        // The Library's "follow links" setting applies to catalogs too.
+        followSymlinks: options.followSymlinks ?? false,
     });
     const issues = issueCount(report);
     if (issues === 0) return { index: report.index, complete: true, issues };
