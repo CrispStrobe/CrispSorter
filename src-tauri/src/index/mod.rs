@@ -13,6 +13,7 @@ pub mod container_ingest;
 pub mod container_extract;
 #[path = "../../../shared/source_identity.rs"]
 pub mod source_identity;
+pub mod source_read;
 pub mod license_consent;
 pub mod l2_metadata;
 pub mod local_index;
@@ -468,6 +469,13 @@ pub struct IndexConfig {
     /// bg_ingest early-return fires before the thin-client branch.
     #[serde(default)]
     pub local_skeleton_only: bool,
+
+    /// How the index writer proves a local source unchanged before it
+    /// commits text extracted from it: `identity` (default) compares the
+    /// size, timestamps and file ID recorded while reading and re-hashes
+    /// only on a difference; `full` re-hashes every source under the lease.
+    #[serde(default)]
+    pub source_verify: source_read::SourceVerifyMode,
 }
 
 /// P13.7 Step 1 — how deeply bg_ingest processes images.
@@ -716,6 +724,7 @@ impl Default for IndexConfig {
             local_extraction_enabled: true,
             local_skeleton_only: false,
             embedder_model_name: None,
+            source_verify: source_read::SourceVerifyMode::default(),
         }
     }
 }
