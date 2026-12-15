@@ -46,8 +46,8 @@ env:
   CRISPSORTER_RELEASE_PUBLISH: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
   # Unsigned Windows publishing is an explicit opt-in: the dispatch input (with
   # publish=true), or the repository variable CRISPSORTER_ALLOW_UNSIGNED_WINDOWS=true
-  # for tag pushes, until a Windows code-signing identity exists.
-  CRISPSORTER_ALLOW_UNSIGNED_WINDOWS: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish && inputs.allow_unsigned_windows) || (github.event_name == 'push' && vars.CRISPSORTER_ALLOW_UNSIGNED_WINDOWS == 'true') }}
+  # for every run, until a Windows code-signing identity exists.
+  CRISPSORTER_ALLOW_UNSIGNED_WINDOWS: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish && inputs.allow_unsigned_windows) || vars.CRISPSORTER_ALLOW_UNSIGNED_WINDOWS == 'true' }}
   CRISPSORTER_RELEASE_MAC_APPSTORE: ${{ inputs.mac_appstore || false }}
   # Python's stdout on a Windows runner is the console code page (cp1252),
   # so any inline `python -c` that prints file content dies on the first
@@ -252,7 +252,10 @@ jobs:
             fi
           fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft > "$RUNNER_TEMP/release.json" 2>/dev/null; then
-            python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["isDraft"] else 1)' "$RUNNER_TEMP/release.json" || { echo '::error::Existing release is public; refusing to overwrite assets'; exit 1; }
+            # A draft accepts every build. A published (partial) release accepts
+            # only a single-platform retry that adds its still-missing package.
+            MODE=$(python3 scripts/check_release_fill_in.py --repo "$GITHUB_REPOSITORY" --tag "$TAG" --selector "$CRISPSORTER_RELEASE_SELECTOR") || { echo '::error::Existing release is public; only a retried platform may add its missing package'; exit 1; }
+            echo "Release mode: $MODE"
           else
             # Distinguish an absent release from auth/network errors before creating it.
             gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release-api.json" 2> "$RUNNER_TEMP/release-api.err" && { echo '::error::Unexpected release lookup discrepancy'; exit 1; }
@@ -2349,6 +2352,29 @@ jobs:
   # Publish only after all required desktop and mobile jobs succeed.
   # (macOS-Intel dropped: GitHub has no schedulable macos-13 runner and
   # CrispEmbed ships no macOS-x86_64 lib, so that build can't link anyway.)
+  refresh-public-release:
+    # After a single-platform retry added its missing package to a published
+    # release: re-verify, regenerate SHA256SUMS.txt and update the missing list.
+    needs: [release-windows, release-linux, release-macos, release-android]
+    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && !inputs.mac_appstore && contains(fromJSON('["windows","linux","macos","android"]'), inputs.platform) && contains(needs.*.result, 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      CRISPSORTER_REFRESH_PUBLIC: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install APK metadata inspection tool
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;36.0.0'
+      - name: Use configured Android manifest tool
+        run: echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Refresh the published release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/publish_release_draft.sh "$(jq -r .version src-tauri/tauri.conf.json)"
+
   publish-existing-draft:
     # Publish a draft that an earlier build-only run (publish=false) already
     # completed, without rebuilding every platform. The same asset gates as the
@@ -2358,6 +2384,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      CRISPSORTER_ALLOW_PARTIAL_RELEASE: 'true'
     steps:
       - uses: actions/checkout@v4
       - name: Install APK metadata inspection tool
@@ -2372,7 +2400,7 @@ jobs:
         run: ./scripts/publish_release_draft.sh "$(jq -r .version src-tauri/tauri.conf.json)"
 
   publish:
-    needs: [release-required, release-android, release-ios]
+    needs: [release-draft-preflight, release-required, release-android, release-ios]
     # Gate on the REQUIRED desktop platforms (macOS/Windows/Linux) all
     # succeeding — otherwise a single failing core leg would publish a broken
     # "Latest" (as happened to v0.6.0 when the Windows link failed). always()
@@ -2380,10 +2408,15 @@ jobs:
     # release-required.result check skips publish unless every core platform
     # built and both mobile jobs succeeded. On a manual
     # workflow_dispatch, publish ONLY when the operator set publish=true.
-    if: ${{ always() && needs.release-required.result == 'success' && needs.release-android.result == 'success' && needs.release-ios.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
+    # Publish whatever was built and verified, even when a platform failed:
+    # missing packages are listed in the notes and can be added later by a
+    # single-platform retry. A cancelled run or failed preflight publishes nothing.
+    if: ${{ always() && !cancelled() && needs.release-draft-preflight.result == 'success' && (github.event_name != 'workflow_dispatch' || (inputs.publish && inputs.platform == 'all')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      CRISPSORTER_ALLOW_PARTIAL_RELEASE: 'true'
     steps:
       - uses: actions/checkout@v4
 

@@ -1,0 +1,28 @@
+name: Release scripts
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/*release*', 'scripts/check_testflight_ipa.py', '.github/workflows/release.yml', '.github/workflows/release-scripts.yml']
+  pull_request:
+    paths: ['scripts/*release*', 'scripts/check_testflight_ipa.py', '.github/workflows/release.yml', '.github/workflows/release-scripts.yml']
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Release gate, publish and selector tests
+        working-directory: scripts
+        run: >-
+          python -m unittest -v test_partial_release test_desktop_release_gate test_mobile_release_gate
+          test_release_package_assets test_release_platform_selectors test_release_versions
+      - run: bash -n scripts/publish_release_draft.sh
