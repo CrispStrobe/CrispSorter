@@ -2996,7 +2996,7 @@ pub async fn init_index(
                     fts.clone(),
                     local.clone(),
                     embedder_arc.clone(),
-                    IngestConfig { text_only: !config.use_vector, ..Default::default() },
+                    IngestConfig { text_only: !config.use_vector, source_verify: config.source_verify, ..Default::default() },
                 )
                 .with_ner(ner_handle.clone()),
             );
