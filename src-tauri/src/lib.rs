@@ -21,6 +21,7 @@ pub mod docx_tools;
 pub mod drives;
 pub mod extractors;
 pub mod folder_access;
+pub mod fs_walk;
 pub mod index;
 pub mod jobs;
 pub mod kindle_clippings;
@@ -586,12 +587,13 @@ async fn catalog_scan_dir(
     root: String,
     hash_algo: Option<String>,
     max_size_bytes: Option<u64>,
+    follow_symlinks: Option<bool>,
 ) -> Result<catalog::index::FileIndex, String> {
     let p = std::path::PathBuf::from(root);
     let opts = catalog::scan::ScanOptions {
         hash: hash_algo.as_deref().map(str::parse::<catalog::scan::HashAlgo>).transpose()?,
         max_size_bytes,
-        follow_symlinks: false,
+        follow_symlinks: follow_symlinks.unwrap_or(false),
     };
     tokio::task::spawn_blocking(move || {
         catalog::scan::scan_dir(&p, opts).map_err(|e| e.to_string())
@@ -611,12 +613,13 @@ async fn catalog_scan_dir_report(
     root: String,
     hash_algo: Option<String>,
     max_size_bytes: Option<u64>,
+    follow_symlinks: Option<bool>,
 ) -> Result<catalog::scan::ScanReport, String> {
     let p = std::path::PathBuf::from(root);
     let opts = catalog::scan::ScanOptions {
         hash: hash_algo.as_deref().map(str::parse::<catalog::scan::HashAlgo>).transpose()?,
         max_size_bytes,
-        follow_symlinks: false,
+        follow_symlinks: follow_symlinks.unwrap_or(false),
     };
     tokio::task::spawn_blocking(move || {
         catalog::scan::scan_dir_with_report(&p, opts).map_err(|e| e.to_string())
@@ -3750,6 +3753,7 @@ pub fn run() {
             index::tauri_commands::index_purge,
             index::tauri_commands::index_skip_all_failed,
             index::tauri_commands::index_l1_only_scan,
+            fs_walk::index_list_folder_files,
             index::tauri_commands::index_ingest_path,
             index::tauri_commands::index_update_location,
             index::tauri_commands::index_update_location_by_path,
@@ -4236,6 +4240,7 @@ pub fn run() {
             index::tauri_commands::index_purge,
             index::tauri_commands::index_skip_all_failed,
             index::tauri_commands::index_l1_only_scan,
+            fs_walk::index_list_folder_files,
             index::tauri_commands::index_ingest_path,
             index::tauri_commands::index_update_location,
             index::tauri_commands::index_update_location_by_path,

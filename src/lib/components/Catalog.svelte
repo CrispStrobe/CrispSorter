@@ -20,6 +20,7 @@
     import { beginOperation } from '$lib/operationLog';
     import { open as openDialog, save as saveDialog, ask } from '@tauri-apps/plugin-dialog';
     import { scanForCatalog } from '$lib/catalogScan';
+    import { loadFollowSymlinks } from '$lib/index/folderWalk';
     import { getSetting, saveSetting } from '$lib/store';
     import { flog } from '$lib/log';
     import { i18n } from '$lib/i18n.svelte';
@@ -176,7 +177,8 @@
         try {
             // 1. Scan the folder (no inline hashing — dedup will hash later if needed).
             //    Unreadable entries are listed and the user decides whether to save.
-            const scan = await scanForCatalog<FileIndex>(invoke, confirmPartial, folder, i18n.t.caf_catalog);
+            const scan = await scanForCatalog<FileIndex>(invoke, confirmPartial, folder, i18n.t.caf_catalog,
+                { followSymlinks: await loadFollowSymlinks() });
             if (!scan) { operation.cancel(); return; }
             const idx = scan.index;
             // 2. Save to .caf
@@ -212,7 +214,8 @@
         const operation = beginOperation('index.catalog_refresh');
         try {
             // A declined partial rescan leaves the existing catalog untouched.
-            const scan = await scanForCatalog<FileIndex>(invoke, confirmPartial, meta.device, i18n.t.caf_catalog);
+            const scan = await scanForCatalog<FileIndex>(invoke, confirmPartial, meta.device, i18n.t.caf_catalog,
+                { followSymlinks: await loadFollowSymlinks() });
             if (!scan) { operation.cancel(); return; }
             const idx = scan.index;
             await invoke('catalog_save_caf', {
