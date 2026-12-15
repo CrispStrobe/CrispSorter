@@ -334,7 +334,14 @@ jobs:
             # download the portable .zip, unzip, run.
             tauri_args: '--features desktop,sidecars,audio-glint,crispasr-vulkan,crispembed-vulkan,ocr-reviewed-pdf,crispembed-license-api,ocr-photo-tools,translate-align,translate-nmt,pdf-render,pdf-zpdf,drive-filen-native,drive-internxt-native'
             crispasr_lib_asset: libcrispasr-windows-x86_64-vulkan.tar.gz
-            crispembed_lib_asset: crispembed-windows-x86_64.zip
+            # The Vulkan runtime (CPU backend included). CrispASR's archive also
+            # carries ggml*.dll under the same names; one copy is loaded per
+            # process, so the staging steps copy CrispEmbed's LAST and
+            # scripts/check_native_runtime_stage.py requires its exact bytes:
+            # crispembed.dll must run on the ggml it was built against (it is
+            # the newer of the two; CrispASR only imports a subset).
+            crispembed_lib_asset: crispembed-windows-x86_64-vulkan.zip
+            gpu_backend_module: ggml-vulkan.dll
             pdfium_asset: pdfium-win-x64.tgz
             pdfium_lib_glob: 'bin/pdfium.dll'
           - &linux_release
@@ -348,6 +355,11 @@ jobs:
             # already pulled in by the vulkan variants.
             tauri_args: '--bundles deb --features desktop,sidecars,audio-glint,crispasr-vulkan,crispembed-vulkan,ocr-reviewed-pdf,crispembed-license-api,ocr-photo-tools,translate-align,translate-nmt,pdf-render,pdf-zpdf,drive-filen-native,drive-internxt-native'
             crispasr_lib_asset: libcrispasr-linux-x86_64.tar.gz
+            # CPU only until CrispEmbed publishes crispembed-linux-x86_64-vulkan.tar.gz
+            # (CrispEmbed PR adding build-linux-x86_64-vulkan). Then: switch this
+            # asset, pin it in scripts/crispembed-runtime-lock.json, set
+            # gpu_backend_module: libggml-vulkan.so and add libvulkan1 to the .deb
+            # Depends (bundle.linux.deb.depends in tauri.conf.json).
             crispembed_lib_asset: crispembed-linux-x86_64.tar.gz
             pdfium_asset: pdfium-linux-x64.tgz
             pdfium_lib_glob: 'lib/libpdfium.so'
@@ -676,7 +688,8 @@ jobs:
           $destinations = @("target/release", "target/release/examples", "target/release/deps")
           foreach ($destination in $destinations) {
             New-Item -ItemType Directory -Force -Path $destination | Out-Null
-            foreach ($source in @("_sibling/CrispEmbed/build", "_sibling/CrispASR/build-flutter-bundle")) {
+            # CrispEmbed last: its ggml*.dll must win (see the matrix comment).
+            foreach ($source in @("_sibling/CrispASR/build-flutter-bundle", "_sibling/CrispEmbed/build")) {
               Get-ChildItem -Path $source -Recurse -Filter "*.dll" -File | Copy-Item -Destination $destination -Force
             }
           }
@@ -966,9 +979,11 @@ jobs:
           # DLLs the lib tarballs unpacked into _sibling/. The build.rs
           # of crispembed-sys / crispasr-sys also copies these alongside
           # the .exe in some flows, but doing it again here is idempotent.
+          # CrispASR first, CrispEmbed last: both ship ggml*.dll under the same
+          # names and CrispEmbed's must win (see the matrix comment).
           foreach ($srcDir in @(
-            "_sibling/CrispEmbed/build",
-            "_sibling/CrispASR/build-flutter-bundle"
+            "_sibling/CrispASR/build-flutter-bundle",
+            "_sibling/CrispEmbed/build"
           )) {
             if (Test-Path $srcDir) {
               Get-ChildItem -Path $srcDir -Recurse -Filter "*.dll" -File `
@@ -991,6 +1006,10 @@ jobs:
           Copy-Item -Path "src-tauri/bin/*" -Destination "$stage/bin/" -Force -Recurse
           Copy-Item -Path "src-tauri/bin/*" -Destination "$stage/resources/bin/" -Force -Recurse
           if (Test-Path "src-tauri/bin/pdfium.dll") { Copy-Item "src-tauri/bin/pdfium.dll" "$stage/pdfium.dll" -Force }
+
+          python scripts/check_native_runtime_stage.py --stage $stage --runtime _sibling/CrispEmbed/build `
+            --require "${{ matrix.gpu_backend_module }}"
+          if ($LASTEXITCODE -ne 0) { throw 'Portable stage does not carry the CrispEmbed runtime ggml' }
 
           Write-Host "Portable contents:"
           Get-ChildItem -Recurse $stage | Select-Object FullName | Format-Table -HideTableHeaders

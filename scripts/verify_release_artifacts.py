@@ -238,6 +238,12 @@ def inspect_package(platform, artifact, destination):
         result = run_packaged([*launcher, *arguments], destination, env, 90)
         payload = json.loads(result.stdout)
         checks.append({'arguments': arguments, 'result': payload, 'stderr': result.stderr[-4000:]})
+        # The packaged app must reach ggml's registry (CPU at least; GPUs are
+        # absent on hosted runners) and record which backend CrispEmbed uses.
+        if 'doctor' in arguments and platform in ('linux-x86_64', 'windows-x86_64', 'macos-arm64'):
+            runtime = payload.get('gpu_runtime') or {}
+            if not runtime.get('registry_available') or not any(d.get('kind') == 'cpu' for d in runtime.get('devices') or []):
+                raise ValueError('Packaged doctor did not report a ggml registry with a CPU device: ' + json.dumps(runtime))
     # The worker launches current_exe(), so test the packaged executable
     # directly rather than the Linux interpreter wrapper used for CLI smokes.
     checks.append(check_ocr_worker([str(executable)], destination, env))
