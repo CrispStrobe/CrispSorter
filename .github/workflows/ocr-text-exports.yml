@@ -12,6 +12,7 @@ on:
       - tests/ocr-text-export-contract/**
       - .github/workflows/ocr-text-exports.yml
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - src-tauri/src/ocr_text_export.rs
       - src-tauri/src/ocr_workspace.rs
@@ -28,6 +29,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
 jobs:
   portable-documents:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -85,6 +87,7 @@ jobs:
             tests/ocr-text-export-contract/Cargo.lock
           retention-days: 30
   ios-portable-exporter:
+    if: github.event.pull_request.draft != true
     needs: portable-documents
     runs-on: macos-15
     timeout-minutes: 15

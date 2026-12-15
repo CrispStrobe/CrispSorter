@@ -16,6 +16,7 @@ on:
       - tests/ocr-workspace/**
       - .github/workflows/ocr-workspace-smoke.yml
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - src/lib/ocr/**
       - src/lib/tabs.ts
@@ -36,6 +37,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
 jobs:
   browser:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

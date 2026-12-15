@@ -36,6 +36,7 @@ on:
       - tests/scripts/test_desktop_startup.py
       - .github/workflows/ocr-paired-native.yml
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - src-tauri/src/image_pdf.rs
       - src-tauri/src/ocr_workspace.rs
@@ -97,6 +98,7 @@ env:
 
 jobs:
   paired:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     # Cold desktop code generation/linking includes mistralrs; checking its Rust
     # metadata alone does not prove the executable links or starts.

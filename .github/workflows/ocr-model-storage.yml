@@ -12,6 +12,7 @@ on:
       - tests/model-storage-contract/**
       - .github/workflows/ocr-model-storage.yml
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - src-tauri/src/model_storage.rs
       - src-tauri/src/model_storage_types.rs
@@ -28,6 +29,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
 jobs:
   native:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
