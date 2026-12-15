@@ -4600,7 +4600,10 @@ async fn cmd_index_async(
                     (path, result)
                 }
             })).buffered(jobs);
-            let (ready_tx, mut ready_rx) = tokio::sync::mpsc::channel(jobs);
+            // Room for a whole commit batch, so preparation keeps running
+            // while the previous batch commits instead of stalling after a
+            // few files. The batch byte cap still bounds memory.
+            let (ready_tx, mut ready_rx) = tokio::sync::mpsc::channel(jobs.max(usize::from(text_batch_size)));
             let preparation = tokio::spawn(async move {
                 futures::pin_mut!(prepared);
                 while let Some(item) = prepared.next().await {
