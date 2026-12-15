@@ -145,6 +145,9 @@ pub mod passage;
 mod filter_contract;
 
 #[cfg(test)]
+mod scalar_index_limit_contract;
+
+#[cfg(test)]
 mod search_summary_contract;
 
 #[cfg(test)]
