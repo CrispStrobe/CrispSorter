@@ -117,5 +117,13 @@ pack whatever the architecture list. CrispEmbed's release job builds
 than the single-architecture build. The pinned lock entry records the
 published sizes.
 
-By comparison, the Vulkan runtime that ships with the app is 28.7 MB zipped,
-and the full CUDA runtime archive is about 680 MB.
+CrispEmbed's release workflow builds the full architecture list (CI run
+49500459871, an unpublished candidate). Sizes are the uploaded artifacts:
+
+| Asset | Bytes |
+|---|---|
+| `crispembed-cuda-backend-windows-x86_64` | 503,505,672 |
+| `crispembed-cuda-backend-linux-x86_64` | 526,586,840 |
+| full CUDA runtime, Windows (`windows-x86_64-cuda`) | 681,003,206 |
+| full CUDA runtime, Linux (`linux-x86_64-cuda`) | 925,232,626 |
+| Vulkan runtime that ships with the app, Windows | 28,361,192 |
