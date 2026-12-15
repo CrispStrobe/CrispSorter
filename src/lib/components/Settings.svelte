@@ -181,7 +181,6 @@
     // Global App Settings
     let activeProviderId = $state('ollama');
     let exportPath = $state('');
-    let exportPathMode = $state<'absolute' | 'relative'>('absolute');
     let pathTemplate = $state('{Author}/{Year}/{Title}');
     let saveTxt = $state(true);
 
@@ -1339,7 +1338,6 @@
 
         activeProviderId = await getSetting('activeProviderId', 'ollama');
         exportPath = await getSetting('exportPath', '');
-        exportPathMode = await getSetting('exportPathMode', 'absolute') as any;
         pathTemplate = await getSetting('pathTemplate', '{Author}/{Year}/{Title}') as string;
         saveTxt = await getSetting('saveTxt', true);
         currentLanguage = await getSetting('language', 'en') as Language;
@@ -1782,7 +1780,6 @@
     async function persistSettings() {
         const providerReceipt = await saveProviderSettings();
         await saveSetting('exportPath', exportPath);
-        await saveSetting('exportPathMode', exportPathMode);
         await saveSetting('pathTemplate', pathTemplate);
         await saveSetting('saveTxt', saveTxt);
         await saveSetting('language', currentLanguage);
@@ -3497,13 +3494,6 @@
                 <div class="input-with-action">
                     <input id="export-path-input" type="text" bind:value={exportPath} placeholder={i18n.t.settings.path_placeholder} />
                     <button class="action-btn small" onclick={pickExportPath}>{i18n.t.settings.browse}</button>
-                </div>
-                <div style="margin-top: 12px;">
-                    <label for="export-mode-select" style="margin-bottom: 6px;">{i18n.t.settings.export_mode}</label>
-                    <select id="export-mode-select" bind:value={exportPathMode} class="styled-select">
-                        <option value="absolute">{i18n.t.settings.export_mode_absolute}</option>
-                        <option value="relative">{i18n.t.settings.export_mode_relative}</option>
-                    </select>
                 </div>
                 <p class="hint">{i18n.t.settings.dir_hint}</p>
             </div>
