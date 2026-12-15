@@ -37,6 +37,7 @@ mod ocr_reading_order;
 mod ocr_text_export;
 pub mod model_provisioning;
 pub mod model_cache;
+pub mod gpu_runtime;
 pub mod ocr_models;
 pub mod ocr_builtin_models;
 pub mod operation_log;
@@ -482,6 +483,9 @@ async fn doctor_check() -> Result<serde_json::Value, String> {
         "embedder_model_cached": embedder_cached,
         "lance_dir_exists": lance_dir.as_ref().map(|p| p.exists()).unwrap_or(false),
         "lance_dir": lance_dir.as_ref().map(|p| p.display().to_string()),
+        // Which ggml backends/devices this process registered and which one
+        // CrispEmbed uses (gpu_runtime::activate_process ran in `main`).
+        "gpu_runtime": crate::gpu_runtime::report(),
     }))
 }
 
@@ -3180,6 +3184,11 @@ async fn run_mistralrs_query(
 pub fn run() {
     #[cfg(feature = "desktop")]
     initialize_logging();
+    // The GUI has no console in release builds; repeat the startup line from
+    // gpu_runtime::activate_process (run in `main`) into the app log.
+    if let Some(report) = gpu_runtime::report() {
+        app_log!("info", "gpu-runtime: {}", report.summary());
+    }
     // `mut` is only used by the `sidecars` block below, so a sandboxed
     // build has nothing to reassign. Allowed rather than restructured: the
     // plugin list stays one readable chain, and the alternative is two
@@ -3707,6 +3716,10 @@ pub fn run() {
             drives::tauri_commands::drive_native_support,
             drives::tauri_commands::drive_native_refresh,
             doctor_check,
+            gpu_runtime::commands::gpu_runtime_status,
+            gpu_runtime::commands::gpu_runtime_install_cuda,
+            gpu_runtime::commands::gpu_runtime_remove_cuda,
+            gpu_runtime::commands::gpu_runtime_set_preference,
             images::tauri_commands::images_list,
             images::tauri_commands::images_default_extensions,
             images::tauri_commands::images_thumbnail,

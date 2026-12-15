@@ -113,6 +113,12 @@ stage_libs() {
 stage_libs "crispasr"   "$CRISPASR_BUILD_DIR"
 stage_libs "crispembed" "$CRISPEMBED_BUILD_DIR"
 
+# Both archives carry libggml* under the same SONAMEs; CrispEmbed was staged
+# last so its copies win. Fail if that ever stops being true.
+if [[ -d "$CRISPEMBED_BUILD_DIR" ]]; then
+  python3 "$REPO_ROOT/scripts/check_native_runtime_stage.py" --stage "$NATIVE"     --runtime "$CRISPEMBED_BUILD_DIR" --allow-empty ${GPU_BACKEND_MODULE:+--require "$GPU_BACKEND_MODULE"}
+fi
+
 if [[ -z "$(ls -A "$NATIVE" 2>/dev/null)" ]]; then
   echo "[bundle-linux] no libs staged — nothing to do, leaving .deb unchanged"
   exit 0

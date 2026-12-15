@@ -492,6 +492,10 @@ crispasr-cuda     = ["crispasr", "crispasr/cuda", "crispasr-sys/cuda"]
 # file is unchanged.
 sysinfo = "0.33"
 arboard = "3"
+# Run-time access to ggml's backend registry (gpu_runtime::ggml): device
+# diagnostics and loading the optional CUDA pack module. 0.8.9 is already in
+# the lock file through other crates.
+libloading = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 cap-std = "=4.0.3"
