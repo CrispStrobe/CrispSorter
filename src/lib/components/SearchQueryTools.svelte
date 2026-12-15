@@ -72,6 +72,11 @@
                 <dt><code>climate w/5 policy</code></dt><dd>{de ? 'Bis zu fünf Wörter dazwischen, beliebige Reihenfolge.' : 'Up to five intervening words, either order.'}</dd>
                 <dt><code>climate pre/0 policy</code></dt><dd>{de ? 'Direkt benachbart in dieser Reihenfolge.' : 'Adjacent words in this order.'}</dd>
                 <dt><code>report* · colo?r · report~1</code></dt><dd>{de ? 'Platzhalter oder Tippfehlertoleranz (0–2 Änderungen).' : 'Wildcards or typo tolerance (0–2 edits).'}</dd>
+                <dt><code>vertrag$ · house$</code></dt><dd>{de ? 'Wortstamm (Deutsch und Englisch): findet auch Verträge, houses.' : 'Word stem (German and English): also finds Verträge, houses.'}</dd>
+                <dt><code>#meier</code></dt><dd>{de ? 'Klingt ähnlich (Kölner Phonetik): Meyer, Maier, Mayr.' : 'Sounds alike (Cologne phonetics): Meyer, Maier, Mayr.'}</dd>
+                <dt><code>1990~~2005</code></dt><dd>{de ? 'Ganze Zahlen in diesem Bereich, einschließlich der Grenzen.' : 'Whole numbers in this range, bounds included.'}</dd>
+                <dt><code>/colou?rs?/</code></dt><dd>{de ? 'Regulärer Ausdruck über ganze indizierte Wörter (klein geschrieben, ohne Akzente).' : 'Regular expression over whole indexed words (lowercase, accents removed).'}</dd>
+                <dt><code>invoice^3 OR bill</code></dt><dd>{de ? 'Gewichtung: verändert die Rangfolge, nicht die Treffermenge.' : 'Weight: changes ranking, not which documents match.'}</dd>
             </dl>
             <p>{de ? 'Volltext und Hybrid erzwingen explizite Textbedingungen. Semantisch sucht nach Bedeutung. Nähe-Abfragen erlauben Wörter, Wortfolgen und OR-Gruppen; AND und NOT in einem Nähe-Operanden werden abgelehnt.' : 'Full text and Hybrid enforce explicit text conditions. Semantic mode searches by meaning. Proximity accepts words, phrases and OR groups; AND and NOT inside a proximity operand are rejected.'}</p>
         </section>
