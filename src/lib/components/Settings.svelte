@@ -753,6 +753,8 @@
      *  full_text from the uploaded bytes. */
     let indexLocalExtractionEnabled        = $state<boolean>(true);
     let indexSkeletonOnly                  = $state<boolean>(false);
+    // Kept from the backend config (no control yet): `identity` or `full`.
+    let indexSourceVerify                  = $state<string>('identity');
 
     // ── Stage T — admin key management ────────────────────────────────────
     let cbAdminToken      = $state<string>('');
@@ -1506,6 +1508,7 @@
             const backendConfig = await invoke<any>('index_get_config');
             indexProxyUrl = backendConfig.proxy_url ?? '';
             indexProxyUsername = backendConfig.proxy_username ?? '';
+            indexSourceVerify = backendConfig.source_verify ?? 'identity';
         } catch { /* index not yet wired */ }
         // Discover what backends were compiled in (CrispEmbed is feature-gated).
         try {
@@ -2071,6 +2074,7 @@
                     local_skeleton_only: indexSkeletonOnly,
                     // Stage X — registry-driven model override (empty = use enum dropdown).
                     embedder_model_name: indexEmbedderModelName.trim() || null,
+                    source_verify: indexSourceVerify,
             };
             if (indexProxyPassword) {
                 await invoke('proxy_set_password', { password: indexProxyPassword });
