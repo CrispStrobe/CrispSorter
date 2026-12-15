@@ -565,6 +565,19 @@ extending that rewrite — keep the regex anchors tight (`\.\./\.\./X/y`)
 so unrelated `path = "..."` strings in Cargo.toml aren't accidentally
 rewritten.
 
+### Local Windows builds with `audio-glint` need `CXXFLAGS=-D_USE_MATH_DEFINES`
+
+The vendored C++ in crates.io `glint-audio-sys` (0.11.0 and 0.12.0) uses
+`M_PI` in `aac_decoder.cpp` without defining `_USE_MATH_DEFINES`, and the
+MSVC `<cmath>` only declares `M_PI` with that macro. A local Windows build
+with the `audio-glint` feature therefore fails in the crate's build script
+with `error C2065: "M_PI": undeclared identifier`. This is not a problem in
+CrispSorter code. CI and release set `CXXFLAGS: -D_USE_MATH_DEFINES` on
+Windows; set the same before a local build (`$env:CXXFLAGS =
+'-D_USE_MATH_DEFINES'` in PowerShell, `export CXXFLAGS=-D_USE_MATH_DEFINES`
+in Git Bash). The proper fix belongs in glint: define the macro before
+`<cmath>` or define `M_PI` when it is missing.
+
 ### `crispembed` optional path dep still needs to resolve
 `src-tauri/Cargo.toml` has `crispembed` as an optional dep at path `../../CrispEmbed/crispembed`.
 Cargo resolves ALL path deps (even optional ones) during `cargo metadata`, so if the sibling repo
