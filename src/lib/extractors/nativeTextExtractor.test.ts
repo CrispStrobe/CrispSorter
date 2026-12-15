@@ -30,12 +30,23 @@ describe('direct native mail and presentation extraction', () => {
         expect(extractionTags(result)).toContain('extraction:attachment-name-only');
     });
 
-    it('does not advertise additional mail, presentation, or archive families', () => {
-        for (const extension of ['ppt', 'msg', 'pst', 'ost', 'odp', 'rar']) {
+    it('does not advertise mail or archive families without a reader', () => {
+        for (const extension of ['msg', 'pst', 'ost', 'rar']) {
             expect(MULTIMODAL_EXTENSIONS).not.toContain(extension);
             expect(usesNativePathExtraction(`source.${extension}`)).toBe(false);
         }
         expect(usesNativePathExtraction('source.ZIP')).toBe(true);
+    });
+
+    it('reads Office formats natively from their path, never in the webview', async () => {
+        for (const extension of ['doc', 'dot', 'dotx', 'xls', 'xlsx', 'ppt', 'odt', 'odp', 'rtf']) {
+            expect(MULTIMODAL_EXTENSIONS).toContain(extension);
+            expect(usesNativePathExtraction(`source.${extension.toUpperCase()}`)).toBe(true);
+            const file = new File(['source bytes'], `source.${extension}`);
+            const read = vi.spyOn(file, 'arrayBuffer');
+            await expect(extractText(file)).rejects.toThrow('local file-system path');
+            expect(read).not.toHaveBeenCalled();
+        }
     });
 
     it('requires a local host path without reading dropped in-memory files', async () => {

@@ -2086,7 +2086,10 @@ async fn native_extract_text(path: String, options: Option<ArchiveExtractOptions
         let doc = match ext.as_str() {
             "eml" | "mbox" => extractors::extract_container_from_path(path, opts),
             "pptx" => extractors::native_text::extract(path),
-            _ => return Err("Native text extraction supports EML, MBOX, and PPTX files only".to_string()),
+            // Office formats without a webview reader: legacy Word, Excel,
+            // PowerPoint, OpenDocument, RTF and Word templates.
+            e if extractors::office_native_ext(e) => extractors::extract_text_from_path(path),
+            _ => return Err("Native text extraction supports EML, MBOX, PPTX and Office files only".to_string()),
         }.map_err(|error| format!("{error:#}"))?;
         extractors::native_text::NativeExtractionResult::from_document(doc).map_err(|error| format!("{error:#}"))
     }).await.map_err(|error| format!("Native extraction worker failed: {error}"))?

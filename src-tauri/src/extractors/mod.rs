@@ -203,6 +203,15 @@ pub const OCR_IMAGE_EXTS: &[&str] = &[
 
 /// Extension classes the registry knows how to handle. Used as the
 /// dispatch key so the match arms read top-down by category.
+/// Office formats the desktop app extracts natively from a path (never in
+/// the webview): OOXML templates via crisp-docx-core, the rest via anydoc
+/// when it is compiled in.
+pub fn office_native_ext(ext: &str) -> bool {
+    let lower = ext.to_ascii_lowercase();
+    matches!(lower.as_str(), "dotx" | "dotm")
+        || (anydoc_conv::is_available() && anydoc_conv::ANYDOC_ONLY_EXTS.contains(&lower.as_str()))
+}
+
 pub fn supported(ext: &str) -> bool {
     let lower = ext.to_ascii_lowercase();
     // Office / e-book formats only count as supported when the converter
@@ -221,8 +230,8 @@ pub fn supported(ext: &str) -> bool {
             // HTML gets its own arm (tag-strip), but list it here too
             // so callers can pre-filter accept lists with `supported`.
             | "html" | "htm"
-            // Word documents (crisp-docx-core)
-            | "docx" | "epub"
+            // Word documents and OOXML templates (crisp-docx-core)
+            | "docx" | "dotx" | "dotm" | "epub"
             // PowerPoint — native reader, no feature needed.
             | "pptx"
             // Email formats
@@ -1330,7 +1339,8 @@ fn extract_text_from_path_with_opts_inner(
             doc
         }),
         e if container::kind_for_extension(e).is_some() => extract_container_from_path(path, opts.clone()),
-        "docx" => extract_docx(path, &ext),
+        // Templates share the DOCX package layout; only the content type differs.
+        "docx" | "dotx" | "dotm" => extract_docx(path, &ext),
         "epub" => epub::extract(path).or_else(|native_error| {
             if opts.anydoc != AnydocMode::Never && anydoc_conv::is_available() {
                 eprintln!("[epub] native reader failed ({native_error:#}); trying anydoc");

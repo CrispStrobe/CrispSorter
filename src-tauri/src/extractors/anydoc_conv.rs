@@ -37,7 +37,7 @@ use std::path::Path;
 pub const ANYDOC_ONLY_EXTS: &[&str] = &[
     // Word — legacy binary + macro-enabled. `.docx` is NOT here: it belongs
     // to crisp-docx-core.
-    "doc", "docm", //
+    "doc", "dot", "docm", //
     // PowerPoint. `.pptx` is NOT here — it has a native reader in
     // `super::pptx` that recovers visual order and comments. The other
     // PowerPoint spellings have no native path.
