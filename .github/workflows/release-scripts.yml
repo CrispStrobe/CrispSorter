@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths: ['scripts/*release*', 'scripts/check_testflight_ipa.py', '.github/workflows/release.yml', '.github/workflows/release-scripts.yml']
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['scripts/*release*', 'scripts/check_testflight_ipa.py', '.github/workflows/release.yml', '.github/workflows/release-scripts.yml']
   workflow_dispatch:
 concurrency:
@@ -13,6 +14,7 @@ permissions:
   contents: read
 jobs:
   gates:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

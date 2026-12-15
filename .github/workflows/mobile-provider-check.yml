@@ -10,6 +10,7 @@ on:
       - 'src-tauri/Info.ios.plist'
       - '.github/workflows/mobile-provider-check.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'crates/tauri-plugin-mobile-provider/**'
       - 'tools/mobile-provider-check/**'
@@ -21,6 +22,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
 jobs:
   android-provider:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -86,6 +88,7 @@ jobs:
           if-no-files-found: warn
 
   ios-provider:
+    if: github.event.pull_request.draft != true
     runs-on: macos-15
     timeout-minutes: 40
     steps:

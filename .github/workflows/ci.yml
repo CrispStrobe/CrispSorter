@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, master]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       scope:
@@ -83,7 +84,7 @@ jobs:
     concurrency:
       group: ci-frontend-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
-    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'all'
+    if: "${{ (github.event_name != 'workflow_dispatch' || inputs.scope == 'all') && github.event.pull_request.draft != true }}"
     name: Frontend check + licenses
     runs-on: ubuntu-latest
     steps:
@@ -205,6 +206,7 @@ jobs:
   # on one developer's machine, against a target directory on a disk that
   # periodically fills up.
   rust:
+    if: github.event.pull_request.draft != true
     concurrency:
       group: ci-rust-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
@@ -551,7 +553,7 @@ jobs:
     concurrency:
       group: ci-windows-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
-    if: github.event_name != 'workflow_dispatch' || (inputs.scope != 'native-linux' && (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live'))
+    if: "${{ (github.event_name != 'workflow_dispatch' || (inputs.scope != 'native-linux' && (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live'))) && github.event.pull_request.draft != true }}"
     name: Windows lib tests + CLI smoke
     runs-on: windows-2025
     timeout-minutes: 120
@@ -750,7 +752,7 @@ jobs:
     concurrency:
       group: ci-macos-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
-    if: github.event_name != 'workflow_dispatch' || (inputs.scope != 'native-linux' && (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live'))
+    if: "${{ (github.event_name != 'workflow_dispatch' || (inputs.scope != 'native-linux' && (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live'))) && github.event.pull_request.draft != true }}"
     name: macOS lib tests + secret-store smoke
     runs-on: macos-15
     timeout-minutes: 120
@@ -949,7 +951,7 @@ jobs:
     concurrency:
       group: ci-cloud-backends-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
-    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'all'
+    if: "${{ (github.event_name != 'workflow_dispatch' || inputs.scope == 'all') && github.event.pull_request.draft != true }}"
     name: Native cloud crates
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1014,7 +1016,7 @@ jobs:
     concurrency:
       group: ci-cloud-facade-${{ matrix.os }}-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
-    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'all'
+    if: "${{ (github.event_name != 'workflow_dispatch' || inputs.scope == 'all') && github.event.pull_request.draft != true }}"
     name: crisp-cloud-rs (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -1078,7 +1080,7 @@ jobs:
       group: ci-cloud-live-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
     name: Gated cloud live matrix
-    if: github.event_name == 'workflow_dispatch' && inputs.cloud_live && (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live')
+    if: "${{ (github.event_name == 'workflow_dispatch' && inputs.cloud_live && (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live')) && github.event.pull_request.draft != true }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
