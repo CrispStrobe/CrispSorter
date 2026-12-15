@@ -1046,6 +1046,13 @@ impl IngestPipeline {
     /// occurrence when it reaches the writer, after all extraction work.
     pub async fn ingest_verified_document_for_occurrence(&self, raw: RawDocument, source_path: std::path::PathBuf, expected_doc_id: String) -> Result<IngestStats> {
         let receipt = SourceReceipt::hashed(source_path, raw.source_hash.clone());
+        self.ingest_read_document_for_occurrence(raw, receipt, expected_doc_id).await
+    }
+
+    /// [`Self::ingest_verified_document_for_occurrence`] with the receipt of a
+    /// single read (`SourceReceipt::from_read`).
+    pub async fn ingest_read_document_for_occurrence(&self, raw: RawDocument, receipt: SourceReceipt, expected_doc_id: String) -> Result<IngestStats> {
+        anyhow::ensure!(receipt.expected_sha256 == raw.source_hash, "Source receipt does not match the document fingerprint");
         let expected = (doc_id_for(&raw), expected_doc_id);
         self.ingest_documents_with_context(vec![raw], vec![receipt], vec![expected]).await
     }

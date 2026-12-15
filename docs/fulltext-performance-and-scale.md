@@ -88,14 +88,18 @@ still recognized. Natively indexed rows also record file size and
 modification time.
 
 The background watcher no longer hashes a committed source a second time
-after extraction; the writer's receipt check covers it. The explicit check
-remains for the "no text extracted" record, which has no writer receipt.
+after extraction; the writer's receipt check covers it, with the file
+identity recorded by the single read. The explicit check remains for the
+"no text extracted" record, which has no writer receipt.
 
 ### Read once, verify identity
 
-The CLI and the native batch read each file up to 64 MiB once; the same
-bytes are hashed and extracted (PDF, DOCX, CSV, HTML and plain-text
-formats). Larger files are stream-hashed and extracted from the path. Next
+The CLI, the native batch and the background watcher read each file up to
+64 MiB once; the same bytes are hashed and extracted (PDF, DOCX, CSV, HTML,
+EPUB, PPTX, plain-text formats, and archives and mail containers, whose
+private snapshot is written from those bytes). Larger files, formats that
+only read from a path (OCR images, audio, anydoc conversions) and anydoc
+fallbacks after a failed native parse read the path. Next
 to the hash, the reader records the file's identity from the open handle
 before and after the read: volume serial, file index, size, last-write and
 change time on Windows; device, inode, size, mtime and ctime on Unix. If

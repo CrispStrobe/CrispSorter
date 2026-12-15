@@ -1236,6 +1236,12 @@ pub fn extract_container_from_path(path: &Path, opts: ExtractOptions) -> Result<
         |member| extract_text_from_path_with_opts(member, opts.clone()))
 }
 
+/// [`extract_container_from_path`] over the container's bytes, already read.
+fn extract_container_from_bytes(path: &Path, bytes: &[u8], opts: ExtractOptions) -> Result<ExtractedDocument> {
+    container::extract_bytes(path, bytes, |ext| supported(ext) || OCR_IMAGE_EXTS.contains(&ext),
+        |member| extract_text_from_path_with_opts(member, opts.clone()))
+}
+
 /// Variant that takes the OCR opt-in. Calling sites in bg_ingest +
 /// CLI thread the user's catalog-level setting through here.
 pub fn extract_text_from_path_with_opts(
@@ -1263,12 +1269,15 @@ pub(crate) fn extract_from_source_bytes(
 pub(crate) fn extracts_from_source_bytes(path: &Path, opts: &ExtractOptions) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     let ext = ext.as_str();
-    // `Prefer` hands PDF, DOCX and CSV to the converter, which reads the path.
+    // `Prefer` hands PDF, DOCX, CSV, PPTX and EPUB to the converter, which
+    // reads the path.
     let preferred = opts.anydoc == AnydocMode::Prefer && anydoc_conv::is_available();
     match ext {
         "pdf" => !preferred && !(opts.try_ocr && opts.ocr_pdf_min_chars == usize::MAX),
-        "docx" | "dotx" | "dotm" | "csv" => !preferred,
+        "docx" | "dotx" | "dotm" | "csv" | "pptx" | "epub" => !preferred,
         "html" | "htm" => true,
+        // Archives and mail: the private snapshot is written from the bytes.
+        e if container::kind_for_extension(e).is_some() => true,
         _ => uses_plain_text_arm(ext),
     }
 }
@@ -1301,8 +1310,9 @@ fn extract_text_from_path_with_opts_inner(
     path: &Path,
     mut opts: ExtractOptions,
     log: &OperationLog,
-    // The file's bytes, when the caller already read them. Only the PDF,
-    // DOCX, HTML and plain-text arms use them; the others read `path`.
+    // The file's bytes, when the caller already read them. The PDF, DOCX,
+    // HTML, EPUB, PPTX, container and plain-text arms use them; the others
+    // (and the anydoc fallbacks) read `path`.
     source_bytes: Option<&[u8]>,
 ) -> Result<ExtractedDocument> {
     let ext = path
@@ -1376,10 +1386,16 @@ fn extract_text_from_path_with_opts_inner(
             doc.ext = ext.clone();
             doc
         }),
-        e if container::kind_for_extension(e).is_some() => extract_container_from_path(path, opts.clone()),
+        e if container::kind_for_extension(e).is_some() => match source_bytes {
+            Some(bytes) => extract_container_from_bytes(path, bytes, opts.clone()),
+            None => extract_container_from_path(path, opts.clone()),
+        },
         // Templates share the DOCX package layout; only the content type differs.
         "docx" | "dotx" | "dotm" => extract_docx(path, &ext, source_bytes),
-        "epub" => epub::extract(path).or_else(|native_error| {
+        "epub" => match source_bytes {
+            Some(bytes) => epub::extract_bytes(bytes),
+            None => epub::extract(path),
+        }.or_else(|native_error| {
             if opts.anydoc != AnydocMode::Never && anydoc_conv::is_available() {
                 eprintln!("[epub] native reader failed ({native_error:#}); trying anydoc");
                 match anydoc_conv::extract(path, &ext) {
@@ -1391,7 +1407,10 @@ fn extract_text_from_path_with_opts_inner(
             // Some malformed books contain a broken spine item alongside
             // hundreds of readable chapters. Preserve those chapters, but
             // report the omission instead of pretending it was complete.
-            epub::extract_partial(path).map_err(|partial_error| anyhow::anyhow!(
+            match source_bytes {
+                Some(bytes) => epub::extract_partial_bytes(bytes),
+                None => epub::extract_partial(path),
+            }.map_err(|partial_error| anyhow::anyhow!(
                 "strict EPUB reader: {native_error:#}; recovery: {partial_error:#}"
             ))
         }),
@@ -1401,7 +1420,10 @@ fn extract_text_from_path_with_opts_inner(
         // `.ppt` path below. On a malformed package, fall back rather than
         // fail the file outright — anydoc's parser is more forgiving, and a
         // partial extraction beats none.
-        "pptx" => pptx::extract(path).or_else(|e| {
+        "pptx" => match source_bytes {
+            Some(bytes) => pptx::extract_bytes(path, bytes),
+            None => pptx::extract(path),
+        }.or_else(|e| {
             if opts.anydoc == AnydocMode::Never {
                 return Err(e);
             }
@@ -1963,6 +1985,36 @@ mod tests {
         assert!(supported("pptx"));
         assert!(supported("PPTX"));
         assert!(!supported(""));
+    }
+
+    #[test]
+    fn presentations_and_containers_extract_from_the_bytes_already_read() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let deck = pptx::tests_support::write_sample_deck(dir.path());
+        let archive = dir.path().join("bundle.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        zip.start_file("note.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"archived member text").unwrap();
+        zip.finish().unwrap();
+        let opts = ExtractOptions { anydoc: AnydocMode::Auto, ..Default::default() };
+        for path in [&deck, &archive, &dir.path().join("book.epub")] {
+            assert!(extracts_from_source_bytes(path, &opts), "{}", path.display());
+        }
+        for path in [deck, archive] {
+            let expected = extract_text_from_path_with_opts(&path, opts.clone()).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            // Only the bytes remain, so a second read of the path would fail.
+            std::fs::remove_file(&path).unwrap();
+            let read_once = extract_from_source_bytes(&path, opts.clone(), &bytes).unwrap();
+            assert_eq!(read_once.full_text, expected.full_text, "{}", path.display());
+            assert_eq!(read_once.container_source, expected.container_source);
+        }
+        if anydoc_conv::is_available() {
+            let prefer = ExtractOptions { anydoc: AnydocMode::Prefer, ..Default::default() };
+            assert!(!extracts_from_source_bytes(Path::new("deck.pptx"), &prefer));
+            assert!(!extracts_from_source_bytes(Path::new("book.epub"), &prefer));
+        }
     }
 
     #[test]

@@ -3,13 +3,13 @@
 use super::ExtractedDocument;
 use anyhow::{anyhow, bail, Context, Result};
 use quick_xml::{events::Event, Reader};
-use std::{collections::HashMap, fs::File, io::Read, path::Path};
+use std::{collections::HashMap, fs::File, io::{Read, Seek}, path::Path};
 use zip::ZipArchive;
 
 const MAX_MEMBER: u64 = 32 * 1024 * 1024;
 const MAX_TOTAL: usize = 128 * 1024 * 1024;
 
-fn member(zip: &mut ZipArchive<File>, name: &str) -> Result<Vec<u8>> {
+fn member<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<Vec<u8>> {
     let mut entry = zip
         .by_name(name)
         .with_context(|| format!("missing EPUB member {name}"))?;
@@ -138,18 +138,31 @@ fn resolve_href(opf: &str, href: &str) -> Result<String> {
 }
 
 pub fn extract(path: &Path) -> Result<ExtractedDocument> {
-    extract_inner(path, false)
+    extract_inner(open(path)?, false)
+}
+
+/// [`extract`] over the book's bytes, already read by the caller.
+pub fn extract_bytes(bytes: &[u8]) -> Result<ExtractedDocument> {
+    extract_inner(std::io::Cursor::new(bytes), false)
 }
 
 /// Recover readable chapters after the strict reader and other parsers fail.
 /// Missing spine items are explicitly reported, since text may be incomplete.
 pub fn extract_partial(path: &Path) -> Result<ExtractedDocument> {
-    extract_inner(path, true)
+    extract_inner(open(path)?, true)
 }
 
-fn extract_inner(path: &Path, allow_missing: bool) -> Result<ExtractedDocument> {
-    let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut zip = ZipArchive::new(f).context("invalid EPUB ZIP archive")?;
+/// [`extract_partial`] over bytes already read by the caller.
+pub fn extract_partial_bytes(bytes: &[u8]) -> Result<ExtractedDocument> {
+    extract_inner(std::io::Cursor::new(bytes), true)
+}
+
+fn open(path: &Path) -> Result<File> {
+    File::open(path).with_context(|| format!("opening {}", path.display()))
+}
+
+fn extract_inner<R: Read + Seek>(source: R, allow_missing: bool) -> Result<ExtractedDocument> {
+    let mut zip = ZipArchive::new(source).context("invalid EPUB ZIP archive")?;
     let opf = package_path(&member(&mut zip, "META-INF/container.xml")?)?;
     let items = spine(&member(&mut zip, &opf)?, allow_missing)?;
     let mut total = 0usize;
@@ -203,6 +216,9 @@ mod tests {
                 < d.full_text.find("First & final").unwrap()
         );
         assert!(!d.full_text.contains("bad script"));
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(extract_bytes(&bytes).unwrap().full_text, d.full_text);
+        assert_eq!(extract_partial_bytes(&bytes).unwrap().full_text, d.full_text);
     }
     #[test]
     fn refuses_missing_spine_item_and_path_escape() {
