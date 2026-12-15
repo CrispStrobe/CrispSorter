@@ -237,7 +237,7 @@ mod tests {
         // dead code in every shipped artifact and were deleted rather than
         // kept as an unreachable fallback. There is no longer a spawn to
         // gate, which is a stronger guarantee than gating one.
-        let gated: [(&str, &str); 8] = [
+        let gated: [(&str, &str); 9] = [
             ("lib.rs", "mod no_sidecars — HTTP client without the launcher"),
             ("tts/mod.rs", "CrispASR synthesis, watermarked, played by the webview"),
             ("extractors/ocr.rs", "CrispEmbed / PaddleOCR / ocrs tiers"),
@@ -246,6 +246,7 @@ mod tests {
             ("audio/ffmpeg_fallback.rs", "the glint decode tier"),
             ("volume/mod.rs", "getattrlist(2) / getfsstat(2) on macOS"),
             ("platform_share.rs", "NSWorkspace via Launch Services"),
+            ("gpu_runtime/nvidia.rs", "no NVIDIA detection; the CUDA pack is not offered"),
         ];
 
         let mut offenders = Vec::new();

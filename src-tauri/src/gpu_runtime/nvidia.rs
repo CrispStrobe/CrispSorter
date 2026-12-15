@@ -64,7 +64,15 @@ fn candidates() -> Vec<std::path::PathBuf> {
     list
 }
 
+/// Sandboxed builds (no `sidecars`) may not spawn processes: they report no
+/// NVIDIA GPU, so the CUDA pack is never offered there.
+#[cfg(not(feature = "sidecars"))]
+fn run_with_timeout(_program: &std::path::Path, _timeout: Duration) -> Result<String, (bool, String)> {
+    Err((true, "process spawning is disabled in this build".into()))
+}
+
 /// `Err((true, _))` = the program does not exist at that path.
+#[cfg(feature = "sidecars")]
 fn run_with_timeout(program: &std::path::Path, timeout: Duration) -> Result<String, (bool, String)> {
     let mut command = std::process::Command::new(program);
     command
