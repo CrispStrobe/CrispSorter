@@ -620,8 +620,12 @@ loads the webview from there. Release builds use `frontendDist: "../build"` inst
 
 * **`npm run tauri dev`** is the right dev command — it spawns vite on :1420 and cargo together.
 * **`cargo run` alone** points at `:1420` and gets nothing → white screen if vite isn't up.
-* **`cargo build --release && ./target/release/tauri-app`** uses the static `build/` and runs
-  standalone. Useful for testing the bundled-frontend path without the full `cargo tauri build` cycle.
+* **A plain `cargo build --release` does not embed `build/`.** Tauri embeds the frontend only when
+  the `tauri` crate has its `custom-protocol` feature, which the tauri CLI adds. Without it the
+  release binary loads `:1420` and shows a white screen. `build.rs` therefore refuses such a build
+  (before it overwrites `target/release/crispsorter.exe`) and also one whose `build/index.html` is
+  missing. Use `npm run build` plus `cargo build --release --features tauri/custom-protocol`, or
+  `npm run tauri build`. CLI-only release binaries set `CRISPSORTER_ALLOW_NO_FRONTEND=1`.
 
 `scripts/build.sh --release` does the static-frontend + release-binary combo in one shot.
 

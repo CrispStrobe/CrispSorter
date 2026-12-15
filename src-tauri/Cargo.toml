@@ -20,6 +20,8 @@ tauri-build = { version = "2", features = [] }
 # lance-encoding (transitive via lancedb) needs `protoc` at build time.
 # Bundle it so users don't have to install protobuf-compiler separately.
 protoc-bin-vendored = "3"
+# Reads `build.frontendDist` from tauri.conf.json for the release frontend check.
+serde_json = "1"
 
 [dependencies]
 crisp-smb-source = { path = "../crates/crisp-smb-source" }

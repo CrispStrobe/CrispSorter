@@ -168,6 +168,10 @@ jobs:
 
       - name: Build the CLI (release)
         working-directory: repos/CrispSorter
+        env:
+          # A plain release cargo build embeds no frontend; build.rs refuses
+          # it unless told that only the CLI is wanted.
+          CRISPSORTER_ALLOW_NO_FRONTEND: "1"
         run: |
           df -h /
           cargo build --release --bin crispsorter -p crispsorter --features "${{ inputs.features }}"
