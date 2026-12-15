@@ -4,9 +4,10 @@
 //! because they can loop, leave the selected folder or index the same file
 //! twice. With `follow_symlinks`, linked files and folders are indexed; link
 //! loops end at the first repeated folder, and a file reached through several
-//! links is listed once, under the first path seen.
+//! paths is listed once: under its own path when the walk reaches it without
+//! a link, otherwise under the first path seen.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
@@ -34,7 +35,9 @@ pub fn collect_files(root: &Path, follow_symlinks: bool) -> WalkReport {
         }
         return report;
     }
-    let mut seen: HashSet<PathBuf> = HashSet::new();
+    // Canonical path -> (index in `report.files`, reached without a link).
+    let mut seen: HashMap<PathBuf, (usize, bool)> = HashMap::new();
+    let canonical_root = if follow_symlinks { std::fs::canonicalize(root).ok() } else { None };
     let walker = jwalk::WalkDir::new(root)
         .follow_links(follow_symlinks)
         .skip_hidden(false)
@@ -65,18 +68,28 @@ pub fn collect_files(root: &Path, follow_symlinks: bool) -> WalkReport {
         if follow_symlinks {
             // Canonical paths are only needed (and only paid for) when links
             // can make one file reachable under several names.
-            match std::fs::canonicalize(&path) {
-                Ok(canonical) => {
-                    if !seen.insert(canonical) {
-                        report.duplicate_links += 1;
-                        continue;
-                    }
-                }
+            let canonical = match std::fs::canonicalize(&path) {
+                Ok(canonical) => canonical,
                 Err(_) => {
                     report.unreadable += 1;
                     continue;
                 }
+            };
+            // Without a link on the way, the canonical path is the canonical
+            // root plus the path below the root. Sorted walking can reach a
+            // link (`file-link.txt`) before its target (`own.txt`); the
+            // target's own path wins, in the position first seen.
+            let direct = canonical_root.as_ref().zip(path.strip_prefix(root).ok())
+                .is_some_and(|(base, relative)| base.join(relative) == canonical);
+            if let Some((index, first_direct)) = seen.get_mut(&canonical) {
+                report.duplicate_links += 1;
+                if direct && !*first_direct {
+                    report.files[*index] = path;
+                    *first_direct = true;
+                }
+                continue;
             }
+            seen.insert(canonical, (report.files.len(), direct));
         }
         report.files.push(path);
     }
@@ -170,8 +183,10 @@ mod tests {
             .map(|p| p.strip_prefix(dir.path()).unwrap().to_path_buf()).collect();
         assert!(names.contains(&PathBuf::from("own.txt")), "{names:?}");
         assert!(names.contains(&Path::new("folder-link").join("linked.txt")), "{names:?}");
-        // own.txt via file-link.txt and via the loop is listed only once.
+        // own.txt via file-link.txt and via the loop is listed only once,
+        // under its own path although the sorted walk meets the link first.
         assert_eq!(followed.files.len(), 2, "{names:?}");
+        assert!(!names.contains(&PathBuf::from("file-link.txt")), "{names:?}");
         assert!(followed.duplicate_links >= 1);
     }
 }
