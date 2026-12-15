@@ -1281,6 +1281,31 @@ thousands for.
   main dispatch (a PDF attached to an email gets the full PDF
   extractor treatment).
 
+- [ ] **P25.11 — Outlook .pst mail stores.**  Evaluated 2026-12-15, not
+  implemented. The reader exists: `outlook-pst` 1.2.0 (Microsoft,
+  MIT, MS-PST open specification, no `unsafe`, dependencies
+  byteorder / thiserror / tracing only, Unicode and ANSI stores).
+  Constraints found:
+  - `outlook_pst::open_store(path)` also opens the file for writing
+    when it can. Use `UnicodePstFile::read_from` /
+    `AnsiPstFile::read_from` with a read-only reader (the private
+    container snapshot or the bytes already read), never `open_store`.
+  - Attachments are reachable only through the concrete
+    `UnicodeMessage` / `AnsiMessage` types, so the walk is written
+    once per format. Attachment data is loaded into memory whole;
+    check `PR_ATTACH_SIZE` against the member budget before reading.
+  - A store is one file of often several GB with thousands of
+    messages. It needs its own message-count, byte and time budget
+    (the shared container budget assumes archives and single mails),
+    and a member identity that survives folder renames (folder path
+    plus `PR_SEARCH_KEY` / node id) for the container locator.
+  - The crate is read-only, so tests cannot generate a fixture. The
+    small permissively licensed PSTs that exist are real mailboxes
+    (pst-extractor, MIT: 14 MB Enron and test-account stores); the
+    crate itself ships only an empty store. A small synthetic fixture
+    created once with Outlook and committed with the tests is the
+    missing piece.
+
 ### P26 — Enterprise DMS parity (planned)
 
 Features that close the remaining gaps against professional document
