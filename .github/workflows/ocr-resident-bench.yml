@@ -5,6 +5,7 @@ on:
     paths:
       - 'bench/ocr/**'
       - 'src-tauri/src/cli/ocr_paddle.rs'
+      - 'src-tauri/src/cli/ocr_paddle_process.rs'
       - 'src-tauri/src/cli/ocr_worker_protocol.rs'
       - 'src-tauri/src/extractors/image_input.rs'
       - 'src-tauri/src/extractors/page_source.rs'
@@ -14,6 +15,7 @@ on:
     paths:
       - 'bench/ocr/**'
       - 'src-tauri/src/cli/ocr_paddle.rs'
+      - 'src-tauri/src/cli/ocr_paddle_process.rs'
       - 'src-tauri/src/cli/ocr_worker_protocol.rs'
       - 'src-tauri/src/extractors/image_input.rs'
       - 'src-tauri/src/extractors/page_source.rs'

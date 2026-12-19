@@ -161,7 +161,6 @@ rayon       = "1.10"
 md-5        = "0.10"
 sha1        = "0.10"
 sha2        = "0.10"
-libloading  = "0.8.9"  # Explicit process-level Paddle document profile only
 hex         = "0.4"
 # CSPRNG for the PDF 2.0 (AESV3) file encryption key. Already in the tree
 # via uuid/ring; declared directly because a predictable key would defeat

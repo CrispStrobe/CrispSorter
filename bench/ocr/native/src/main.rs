@@ -1,4 +1,4 @@
-//! Development smoke binary. Only the CLI shell differs from the app.
+//! Isolated Paddle process. Do not link the desktop runtime into this binary.
 use clap::Parser;
 use std::path::PathBuf;
 
@@ -32,3 +32,9 @@ fn main() -> Result<(), String> {
     let Args::OcrBatchWorker { paddle_profile, .. } = Args::parse();
     ocr_paddle::run(&paddle_profile)
 }
+
+// Also exercise the parent CLI's process boundary in the isolated CI target.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/cli/ocr_paddle_process.rs"]
+mod ocr_paddle_process;

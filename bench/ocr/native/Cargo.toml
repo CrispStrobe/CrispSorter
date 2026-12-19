@@ -1,7 +1,7 @@
-# Compile the production worker and framing without the desktop dependencies.
+# Standalone process. Must not link the desktop CrispEmbed runtime.
 [workspace]
 [package]
-name = "paddle-worker-check"
+name = "crispsorter-paddle-worker"
 edition = "2021"
 version = "0.1.0"
 publish = false

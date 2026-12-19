@@ -44,7 +44,7 @@ use std::process::ExitCode;
 mod ocr_options;
 mod ocr_batch_worker;
 mod ocr_worker_protocol;
-mod ocr_paddle;
+mod ocr_paddle_process;
 mod pdf_options;
 
 /// Subcommand names our CLI knows about. main.rs uses this for the
@@ -391,7 +391,7 @@ enum Command {
     /// durable result storage, resume, and multi-GPU scheduling.
     OcrBatchWorker {
         /// Opt into a trusted local PP-DocLayoutV4 + PaddleOCR-VL-1.8 profile.
-        /// Loads native code. Never use a profile from an untrusted source.
+        /// Needs the crispsorter-paddle-worker executable beside this CLI. Never use a profile from an untrusted source.
         #[arg(long)]
         paddle_profile: Option<PathBuf>,
     },
@@ -2421,7 +2421,7 @@ fn run_on_current_stack() -> ExitCode {
         Command::Manpage { out } => cmd_manpage(out),
         command @ Command::Ocr { .. } => dispatch_ocr(command, cli.format, explicit_ocr, None),
         Command::OcrBatchWorker { paddle_profile } => match paddle_profile {
-            Some(profile) => ocr_paddle::run(&profile),
+            Some(profile) => ocr_paddle_process::run(&profile),
             None => ocr_batch_worker::run(),
         },
         Command::Kie { file, labels, threshold, lilt, lilt_model, data_dir, ocr_config } => {

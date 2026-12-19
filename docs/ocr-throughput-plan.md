@@ -77,7 +77,8 @@ and synthetic worker cases, not a finished all-platform native qualification.
   the ABI 1 implementation from [CrispEmbed #326](https://github.com/CrispStrobe/CrispEmbed/pull/326)
   using an explicit library hash and fixed model hashes. It supports ordered
   blocks, Markdown, optional correction and bounded TIFF/PDF raster streaming.
-  The desktop release lock remains at 0.17.21.
+  The desktop release lock remains at 0.17.21. A standalone executable
+  isolates the profile from the linked library in the CLI.
 - **CS-TH02/06/07.** The [resident benchmark](../bench/ocr/README.md#paddle-document-profile)
   checks EOS IDs, profile, source, structure and device placement on replay.
   The [CPU captures](../bench/ocr/tests/captures/paddle-cpu.json) cover the
@@ -85,7 +86,9 @@ and synthetic worker cases, not a finished all-platform native qualification.
   six rows of five cells. With correction off the PNG and two TIFF frames
   matched the same-build single-slot control on all 189 IDs and confidence
   values. A cap of one token marked both regions truncated. Cell contents
-  remain unscored. No GPU or corpus rate is established.
+  remain unscored. A [two-column run](../bench/ocr/tests/captures/columns-cpu.json)
+  had zero word errors and 44 newline differences across 2,981 characters.
+  No GPU or corpus rate is established.
 - **CS-TH04.** The [text journal](ocr-journal.md) resumes a standalone
   streamed job with fixed inputs, executable, models and settings. An
   isolated process test killed the worker during the second TIFF page.
@@ -94,6 +97,6 @@ and synthetic worker cases, not a finished all-platform native qualification.
   recognizer. Structured-worker journals and interactive recovery remain open.
 
 Before changing defaults, qualify a released native library in the complete
-application, including co-loading and platform packaging. Benchmark against
+application, including isolated worker packaging on each platform. Benchmark against
 independent gold pages and real GPUs before enabling dynamic routing.
 Multi-device throughput, end-to-end indexing and the background UI remain open.

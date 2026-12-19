@@ -54,14 +54,12 @@ records whether the model chose a plain crop, quarter turn or homography.
 
 ## Run locally
 
-For an isolated build from the CrispSorter source root, use the development
-binary below. It imports the same Rust parser, transport, rasterizer and
-native bindings as the application. This command leaves the desktop build
-and its dependencies untouched.
+Build the isolated executable from the CrispSorter source root. You can run
+it directly without installing the desktop application.
 
 ```sh
 cargo build --locked --manifest-path bench/ocr/native/Cargo.toml --features pdf-render
-worker=bench/ocr/native/target/debug/paddle-worker-check
+worker=bench/ocr/native/target/debug/crispsorter-paddle-worker
 export CRISPEMBED_PP_DOCLAYOUT_V4=1 CRISPEMBED_PADDLE_BATCH=1
 export CRISPEMBED_PADDLEOCR_VL_MMAP=1 QWEN2VL_OCR_FORCE_CPU=1
 "$worker" ocr-batch-worker --offline --paddle-profile /absolute/profile.json <<'REQUESTS'
@@ -70,7 +68,16 @@ export CRISPEMBED_PADDLEOCR_VL_MMAP=1 QWEN2VL_OCR_FORCE_CPU=1
 REQUESTS
 ```
 
-Use the same arguments with the `crispsorter` CLI built from this checkout.
+To use the same arguments with the `crispsorter` CLI, install the regular
+executable `crispsorter-paddle-worker` (with `.exe` on Windows) beside the
+trusted CLI binary. The CLI launches only this sibling and forwards the
+profile path, stdin, stdout and stderr. It never searches PATH or takes a
+worker path from document data. Install the helper separately for now.
+On Linux, loading both runtimes in one process allowed the linked 0.17.21
+library to override internal C++ functions in the newer recognizer. Keeping
+the models in a dedicated process prevents this collision. Keep older ggml
+libraries out of the worker's dynamic loader search path.
+
 PDF input needs `pdf-render` and a compatible local PDFium library. The worker
 opens no network connection and never falls back to another engine. It takes
 one NDJSON request per line on redirected stdin. Limits are 1 MiB per request,
@@ -121,3 +128,12 @@ The test rechecks the native responses, table dimensions, transforms and
 rejection of CPU evidence in GPU mode. It needs no model download.
 The simple table has no transcription score. For example, the unrotated
 response repeats a column heading. Use the original image when reviewing cells.
+
+
+The [two-column result](../bench/ocr/tests/captures/columns-cpu.json) records
+the four-slot run on `commons_test_ocr_document.jpg`. It includes the artifact
+hashes and the 44 line-break positions needed to reproduce both scores from
+the gold text. The 10 ordered regions contained 748 token IDs. Raw character
+error was 44/2,981 (1.476%). Every edit replaced a newline with a space.
+Word error and normalized character error were zero. This single fixture
+does not establish general OCR quality or GPU throughput.

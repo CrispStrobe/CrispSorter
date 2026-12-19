@@ -326,6 +326,17 @@ class PaddleResidentTest(unittest.TestCase):
         rows = [json.loads(line)["response"] for line in (self.out / "receipts.jsonl").read_text().splitlines()]
         return code, summary, rows
 
+    def test_paddle_benchmark_pins_executable_instead_of_linked_launcher(self):
+        helper = self.root / "crispsorter-paddle-worker"
+        self.binary.rename(helper)
+        self.binary = self.root / "crispsorter"
+        self.binary.write_text("this launcher must not be executed")
+        code, result, _ = self.bench(["ordinary"])
+        self.assertEqual((code, result["confirmed_complete_quality_pages"]), (0, 1))
+        session = json.loads((self.out / "session.json").read_text())
+        self.assertEqual(session["binary_sha256"], runner.sha256_file(helper))
+        self.assertEqual(session["worker_argv"][0], str(helper.resolve()))
+
     def test_artifact_pins_and_output_bound_structure_review(self):
         import route_policy
         code, result, rows = self.bench(["ordinary"], "--warmup", "1")

@@ -207,11 +207,14 @@ the native worker also accepts `--stream-pages` in a request's arguments for TIF
 or PDF documents. Render those documents to individual images before benchmarking
 so each measured page has its own source hash and gold annotation. Follow the
 [native worker setup](../../docs/ocr-paddle-worker.md) to prepare a trusted library,
-the exact F32 layout and F16 recognizer, and a local profile. Only this benchmark
-uses the special engine ID. The desktop defaults and scalar `paddle` engine stay unchanged.
+the exact F32 layout and F16 recognizer, and a local profile. Supply the
+dedicated `crispsorter-paddle-worker` binary. If given `crispsorter`, the
+benchmark selects the installed sibling directly so its binary hash, timings
+and process control apply to the model worker. The desktop defaults and
+scalar `paddle` engine stay unchanged.
 
 ```sh
-python3 bench/ocr/resident.py run --binary /path/to/crispsorter \
+python3 bench/ocr/resident.py run --binary /path/to/crispsorter-paddle-worker \
     --manifest pages.jsonl --engine paddleocr-vl-1.8 --device cpu \
     --paddle-profile /path/to/profile.json --output results-paddle-01 \
     --warmup 1 --max-cer .03 --require-quality

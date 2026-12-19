@@ -454,6 +454,13 @@ def run(args):
     binary = Path(args.binary).resolve()
     if not binary.is_file():
         raise ValueError("binary must identify a local executable file")
+    if paddle and binary.name.casefold() in {"crispsorter", "crispsorter.exe"}:
+        # Address the isolated executable directly. The controller must hash,
+        # measure and terminate the process that actually owns the models.
+        worker = binary.with_name("crispsorter-paddle-worker" + binary.suffix)
+        if worker.is_symlink() or not worker.is_file():
+            raise ValueError("install the isolated Paddle worker beside the CLI or pass it as --binary")
+        binary = worker
     env = os.environ.copy()
     if paddle:
         env.pop(paddle_resident.RECTIFY_GATE, None)
@@ -465,7 +472,7 @@ def run(args):
     argv = [str(binary), "ocr-batch-worker", "--yes" if args.allow_download else "--offline"]
     if paddle:
         argv.extend(["--paddle-profile", profile_path])
-    if args.accept_license:
+    if args.accept_license and not paddle:
         argv.append("--accept-license")
     scorer = runner.Scorer()
     outdir = Path(args.output).resolve()
