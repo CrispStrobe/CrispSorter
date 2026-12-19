@@ -55,3 +55,25 @@ Record exact native release/consumer pin, PR/head, tests, CI/artifacts and measu
 qualification separately. Current model caching retains a global mutex; current
 interactive queue is serial; existing benchmark runner spawns one process per
 page. Existing HF/Kaggle benchmark support and OCR-18c are reused, not replaced.
+
+## 2026-12-19 implementation checkpoint
+
+The following bounded increments are integrated on main; none establishes the
+reference GPU throughput target. Record the full application/native CI when it
+settles; the observed local tests include isolated production-source harnesses
+and synthetic worker cases, not a finished all-platform native qualification.
+
+| Work package | Integrated PR / evidence | Remaining gate |
+|---|---|---|
+| CS-TH01 | [#131](https://github.com/CrispStrobe/CrispSorter/pull/131), merge `ce030717`: resident `ocr-batch-worker`, NDJSON and model-cache reuse using the same scalar CLI path. 4 isolated Rust protocol/parser controls pass. | Native real-model smoke CI [50482306568](https://github.com/CrispStrobe/CrispSorter/actions/runs/50482306568) queued; true shared graph batching depends on CrispEmbed, not present. |
+| CS-TH02/07 (benchmark portion) | [#130](https://github.com/CrispStrobe/CrispSorter/pull/130), merge `c486a667`: resident benchmark, durable receipts/retry, stable sharding/makespan, quality/telemetry/cost. 8 focused tests pass. | Full real native GPU run and full-corpus comparison pending; this is a benchmark worker, not a new production cloud uploader. |
+| Corpus/source pin | [#132](https://github.com/CrispStrobe/CrispSorter/pull/132), merge `80729283`: runtime-lock/scorer metadata corrected; all four upstream Git blobs at both source revisions verified byte-identical; gold/scorer unchanged. | Benchmark suite passed 41/41 after correction. Preserve pinned data. |
+| CS-TH06 (evaluation only) | [#133](https://github.com/CrispStrobe/CrispSorter/pull/133), merge `d1c2a517`: offline class qualification and holdout comparison, correct/complete/latency/cost gates, structural review requirement. 7 focused and 48/48 integrated benchmark tests pass. | Independently labeled real corpus, classifier accuracy, permissive/qualified model choice, native runtime routing integration and user-facing evidence remain pending. No changed automatic routes. |
+| CS-TH03 (first bounded headless path) | [#134](https://github.com/CrispStrobe/CrispSorter/pull/134), merge `a25e9452`: opt-in `--stream-pages` for plaintext OCR/resident worker; overlapping raster/recognition, at most current+next source PNG, ordered output and cleanup. 18 production page-source tests with/without PDF support, real two-page rotated PDFium geometry/pixel parity, 5 CLI/parser controls passed. | Full native real TIFF OCR parity CI [50483247048](https://github.com/CrispStrobe/CrispSorter/actions/runs/50483247048) queued; structured/interactive/index paths unchanged; full in-memory page pipeline and per-page durable production job still open. |
+
+Next: wait for exact native vendor gates, integrate an immutable qualified
+release with owned batch API/EOS/structured-output capabilities, implement
+CS-TH04 production journal (benchmark receipts alone do not close it), connect
+the headless bounded producer to actual multi-sequence worker, and qualify
+CS-TH05/06/07/08/09 on matched corpus. No paid GPU job submitted. No throughput
+or default-model promotion.
