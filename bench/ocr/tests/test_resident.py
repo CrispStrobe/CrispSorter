@@ -127,6 +127,37 @@ class ResidentTest(unittest.TestCase):
         self.assertEqual(result["statuses"]["worker_error"], 1)
         self.assertEqual(len(receipts), 4)
 
+    def test_retry_manifest_reuses_complete_receipts_and_ignores_partial_tail(self):
+        code, result, receipts = self.run_bench([("A", "A"), ("error", "B"), ("C", "C")])
+        self.assertEqual(code, 2)
+        with (self.root / "results" / "receipts.jsonl").open("a") as f:
+            f.write('{"partial":')
+        retry = self.root / "retry.jsonl"
+        with contextlib.redirect_stdout(io.StringIO()):
+            resident.main(["retry-manifest", "--manifest", str(self.root / "manifest.jsonl"),
+                           "--session-dir", str(self.root / "results"), "--out", str(retry)])
+        self.assertEqual([p["id"] for p in resident.read_manifest(retry)], ["p1"])
+
+    def test_combine_disjoint_shards_uses_explicit_cluster_makespan(self):
+        manifest = self.manifest([(str(i), str(i)) for i in range(10)])
+        outputs = []
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(runner, "host_info", return_value={"fake": True}):
+            for i in range(2):
+                out = self.root / f"shard{i}"
+                outputs.append(str(out))
+                code = resident.main(["run", "--manifest", str(manifest), "--binary", str(self.binary),
+                                      "--engines-json", str(self.engines), "--engine", "fake", "--output", str(out),
+                                      "--shard", f"{i}/2"])
+                self.assertEqual(code, 0)
+        combined = io.StringIO()
+        with contextlib.redirect_stdout(combined):
+            resident.main(["combine-shards", "--session-dir", outputs[0], "--session-dir", outputs[1], "--wall-seconds", "2"])
+        summary = json.loads(combined.getvalue())
+        self.assertEqual(summary["expected_pages"], 10)
+        self.assertEqual(summary["quality_pass_pages_per_s"], 5)
+        with self.assertRaisesRegex(ValueError, "disjoint"):
+            resident.main(["combine-shards", "--session-dir", outputs[0], "--session-dir", outputs[0], "--wall-seconds", "2"])
+
     def test_pin_mismatch_rejected_and_hash_shards_disjoint(self):
         pages = resident.read_manifest(self.manifest([(str(i), str(i)) for i in range(10)]))
         shards = [{p["id"] for p in resident.select_shard(pages, f"{i}/3")} for i in range(3)]

@@ -9,7 +9,7 @@ flight, and a rerun with the same run id resumes.
 
 | File | Role |
 |---|---|
-| `resident.py` | offline same-process throughput benchmark (`prepare`, `run`) using stdin/stdout NDJSON; complements the per-page runner |
+| `resident.py` | offline same-process throughput benchmark (`prepare`, `run`, `retry-manifest`, `combine-shards`) using stdin/stdout NDJSON; complements the per-page runner |
 | `runner.py` | the runner (`run`, `plan`, `engines`); stdlib + `huggingface_hub` (+ `rapidfuzz`, `pyarrow` optional) |
 | `summarize.py` | leaderboard (markdown + CSV) for a run, uploaded next to the results |
 | `engines.json` | engine configurations: CLI engine, extra args/env, devices, timeouts, CPU job grouping |
@@ -145,7 +145,12 @@ sequential worker a native continuous-batching implementation.
    protocol failures, remaining pages are counted as not attempted. Request and session
    deadlines abort that worker and preserve its completed receipts. A new measurement
    uses a new output directory; a failed/partial session is not silently folded into a
-   successful throughput result. Retain the output directory including stderr locally;
+   successful throughput result. Export missing or failed pages to a new subset manifest with
+   `resident.py retry-manifest --manifest ORIGINAL --session-dir PRIOR --out RETRY.jsonl`.
+   Add `--require-completion` to retry even text-quality-passing pages lacking explicit
+   completion evidence. Reusable unannotated transcripts are not promoted to gold-passed.
+   This is a separate measurement, not a way to average interrupted attempts as one warm run.
+   Retain the output directory including stderr locally;
    the full recognized text is present in the receipts, so handle private material accordingly.
 
 Metrics:
@@ -174,7 +179,10 @@ Metrics:
   `CUDA_VISIBLE_DEVICES=0` on a dedicated node). Each needs a unique output directory.
   Do not sum separate durations or assume linear GPU scaling: use simultaneously measured
   cluster makespan for aggregate throughput and sum billed worker time for cost. The
-  manifest identity is independent of local mount paths.
+  manifest identity is independent of local mount paths. `resident.py combine-shards
+  --session-dir SHARD0 --session-dir SHARD1 --wall-seconds OBSERVED_CLUSTER_MAKESPAN`
+  verifies disjoint full-manifest shard identities and uses the supplied observed shared
+  makespan rather than deriving one from independent worker timings.
 
 Benchmark targets from the published [Britannica OCR dataset](https://huggingface.co/datasets/davanstrien/britannica-1st-3rd-ocr-1771-1797):
 3.31–3.35 layout/recognition pages/s/GPU, around 2.5 end-to-end including startup on RTX PRO

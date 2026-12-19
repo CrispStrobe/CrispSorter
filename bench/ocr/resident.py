@@ -295,6 +295,112 @@ def prepare(args):
     print(json_line(dict(corpus=identity, pages=len(pages), manifest=str(out))), end="")
 
 
+def retry_manifest(args):
+    """Export only missing/failed pages from an interrupted or unsuccessful session.
+
+    This is a new benchmark input (subset), not a way to silently combine the
+    old and restarted session's cold/warm timing. Never modifies the receipts.
+    """
+    pages = read_manifest(args.manifest)
+    session_dir = Path(args.session_dir)
+    session = json.loads((session_dir / "session.json").read_text(encoding="utf-8"))
+    if session.get("schema") != SCHEMA or session.get("manifest_sha256") != manifest_identity(pages):
+        raise ValueError("retry requires the original, identical manifest")
+    pages = select_shard(pages, session["shard"])
+    if session["page_ids"] != [p["id"] for p in pages]:
+        raise ValueError("prior session's page IDs do not match its shard")
+    expected = {p["id"]: p for p in pages}
+    accepted, seen = set(), set()
+    scorer = runner.Scorer()
+    if session["scorer"] != scorer.identity:
+        raise ValueError("retry requires the same scorer identity")
+    with (session_dir / "receipts.jsonl").open("rb") as f:
+        for line in f:
+            if not line.endswith(b"\n"):
+                break  # interrupted write; not a committed receipt
+            r = json.loads(line)
+            if r.get("warmup") is True:
+                continue
+            pid = r.get("page_id")
+            if pid not in expected or pid in seen or r.get("id") != pid:
+                raise ValueError("unknown or duplicated previous receipt ID")
+            seen.add(pid)
+            p = expected[pid]
+            row = r.get("response") or {}
+            if r.get("image_sha256") != p["sha256"] or r.get("ground_truth_sha256") != p["ground_truth_sha256"] or row.get("id") != pid:
+                raise ValueError("previous receipt does not match the pinned page")
+            result = qualify(row, p, scorer, session["max_cer"], session["min_recall"])
+            # Unannotated nonempty pages may be resumed as usable OCR output,
+            # but are never promoted to gold-passed benchmark pages.
+            if result["quality_pass"] or result["status"] == "unverified_nonempty":
+                if not args.require_completion or result.get("reported_complete"):
+                    accepted.add(pid)
+    remaining = [p for p in pages if p["id"] not in accepted]
+    out = Path(args.out).resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("x", encoding="utf-8") as f:
+        for p in remaining:
+            f.write(json_line({k: p[k] for k in ("id", "path", "sha256", "ground_truth", "tags")}))
+    print(json_line(dict(previous_attempted=len(seen), reusable=len(accepted), remaining=len(remaining),
+                         manifest=str(out), note="new subset; measure and report separately")), end="")
+
+
+def combine_shards(args):
+    """Combine disjoint full-manifest shards only with observed simultaneous makespan."""
+    sessions = []
+    for directory in args.session_dir:
+        d = Path(directory)
+        session = json.loads((d / "session.json").read_text())
+        summary = json.loads((d / "summary.json").read_text())
+        if session.get("schema") != SCHEMA or summary.get("schema") != SCHEMA or any(
+            session.get(k) != summary.get(k) for k in ("manifest_sha256", "shard", "device")
+        ):
+            raise ValueError("session/summary identity mismatch")
+        if summary["expected_pages"] != len(session["page_ids"]):
+            raise ValueError("session/summary page count mismatch")
+        sessions.append((session, summary))
+    first = sessions[0][0]
+    _, total = runner.parse_shard(first["shard"])
+    common = ("manifest_sha256", "manifest_page_count", "binary_sha256", "engine", "device", "scorer", "max_cer", "min_recall", "warmup", "allow_download")
+    ids, ranks = set(), set()
+    for s, _ in sessions:
+        rank, n = runner.parse_shard(s["shard"])
+        page_ids = set(s["page_ids"])
+        if n != total or rank in ranks or ids & page_ids or len(page_ids) != len(s["page_ids"]) or any(s[k] != first[k] for k in common):
+            raise ValueError("shards must be disjoint, distinct and identically configured")
+        if any(int(runner.sha256_bytes(pid.encode()), 16) % total != rank for pid in page_ids):
+            raise ValueError("shard assignment mismatch")
+        ranks.add(rank)
+        ids.update(page_ids)
+    if len(ranks) != total or len(ids) != first["manifest_page_count"]:
+        raise ValueError("incomplete shard coverage")
+    summaries = [x[1] for x in sessions]
+    if args.wall_seconds < max(r["worker_all_in_s"] for r in summaries):
+        raise ValueError("cluster makespan cannot be shorter than its longest worker duration")
+    statuses = collections.Counter()
+    for r in summaries:
+        statuses.update(r["statuses"])
+        if sum(r["statuses"].values()) != r["expected_pages"]:
+            raise ValueError("invalid status counts")
+    ok = sum(r["worker_successes"] for r in summaries)
+    quality = sum(r["quality_pass_pages"] for r in summaries)
+    confirmed = sum(r["confirmed_complete_quality_pages"] for r in summaries)
+    costs = [r["estimated_gpu_compute_cost"] for r in summaries]
+    cost = sum(costs) if all(x is not None for x in costs) else None
+    result = dict(schema=SCHEMA, manifest_sha256=first["manifest_sha256"], shards=total,
+                  expected_pages=len(ids), statuses=dict(statuses), worker_successes=ok,
+                  quality_pass_pages=quality, confirmed_complete_quality_pages=confirmed,
+                  supplied_cluster_wall_s=args.wall_seconds,
+                  worker_success_pages_per_s=rate(ok, args.wall_seconds),
+                  quality_pass_pages_per_s=rate(quality, args.wall_seconds),
+                  completion_confirmed_pages_per_s=rate(confirmed, args.wall_seconds),
+                  estimated_gpu_compute_cost=cost,
+                  estimated_gpu_compute_cost_per_1000_quality_pages=1000 * cost / quality if cost is not None and quality else None,
+                  aborted_shards=sum(r["aborted"] is not None for r in summaries),
+                  gpu_process_memory_observed_all=all(r["gpu_process_memory_observed"] for r in summaries) if first["device"] == "gpu" else None)
+    print(json_line(result), end="")
+
+
 def run(args):
     all_pages = read_manifest(args.manifest)
     pages = select_shard(all_pages, args.shard)
@@ -446,6 +552,14 @@ def main(argv=None):
     prep.add_argument("--out", required=True)
     prep.add_argument("--pages", default="all")
     prep.add_argument("--tags", default="")
+    retry = subs.add_parser("retry-manifest", help="export missing/failed pages from a previous session")
+    retry.add_argument("--manifest", required=True)
+    retry.add_argument("--session-dir", required=True)
+    retry.add_argument("--out", required=True)
+    retry.add_argument("--require-completion", action="store_true", help="retry pages with missing completion telemetry too")
+    combine = subs.add_parser("combine-shards", help="summarize all disjoint shards using observed cluster makespan")
+    combine.add_argument("--session-dir", action="append", required=True)
+    combine.add_argument("--wall-seconds", type=float, required=True, help="observed first-start-to-last-finish cluster time, not summed worker durations")
     r = subs.add_parser("run", help="run one resident worker for a manifest shard")
     r.add_argument("--binary", required=True)
     r.add_argument("--manifest", required=True)
@@ -468,6 +582,14 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.command == "prepare":
         prepare(args)
+        return 0
+    if args.command == "retry-manifest":
+        retry_manifest(args)
+        return 0
+    if args.command == "combine-shards":
+        if not math.isfinite(args.wall_seconds) or args.wall_seconds <= 0:
+            p.error("wall-seconds must be positive and finite")
+        combine_shards(args)
         return 0
     if not (0 <= args.warmup and math.isfinite(args.total_timeout) and args.total_timeout > 0 and
             (args.request_timeout is None or math.isfinite(args.request_timeout) and args.request_timeout > 0)
