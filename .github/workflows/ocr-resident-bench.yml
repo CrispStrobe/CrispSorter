@@ -23,3 +23,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Exercise resident worker protocol and benchmark accounting
         run: python3 -m unittest discover -s bench/ocr/tests -p test_resident.py -v
+      - name: Exercise independent gold class qualification and holdout comparison
+        run: python3 -m unittest discover -s bench/ocr/tests -p test_route_policy.py -v
