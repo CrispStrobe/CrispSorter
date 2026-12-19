@@ -187,6 +187,47 @@ forces OCR even on PDFs that already have a text layer (explicit request).
 > The output format flag is `--render` (not `--format`) — `-f/--format` is the
 > reserved global JSON/text envelope selector.
 
+### CLI — resident OCR batch worker
+
+For a corpus of independent page images, launch one local worker process and
+send NDJSON requests (one JSON object per line) on its stdin. The worker emits
+one NDJSON response per line on stdout, flushing it before reading another
+request. The existing text OCR command's model and preprocessing options are
+reused; the native model cache stays alive for repeated matching configurations.
+
+```bash
+printf '%s\n' \
+  '{"id":"p1","path":"/data/page-1.png","args":["--engine","glm","--cleanup","false"]}' \
+  '{"id":"p2","path":"/data/page-2.png","args":["--engine","glm","--cleanup","false"]}' \
+  | crispsorter ocr-batch-worker --offline
+```
+
+A successful response has `id`, `ok: true`, `engine`, `text`, `chars`,
+and `elapsed_ms`; a recognition failure has `id`, `ok: false`, `error`,
+and `elapsed_ms`. Malformed or oversized frames return a failure with a null
+ID and do not prevent later valid requests. Requests require an absolute local
+regular-file path, a nonempty ID (at most 256 bytes), and may contain at most
+128 extra OCR arguments and 1 MiB per NDJSON line. Text is limited to 16 MiB;
+exceeding the limit is an error, not silent truncation. Per-request arguments
+must be ordinary single-file OCR flags, not process-global flags or file /
+structured output options. Specify model-download and license consent flags on
+the worker process itself, never inside a request; `--offline` keeps benchmark
+runs independent of downloads. The worker requires noninteractive stdin so a
+model-download prompt cannot consume protocol input.
+
+This is a resident **serial-per-worker** interface, not simultaneous native
+generation or continuous GPU batching. The existing GUI queue, reviewed
+document workflow and structured exports do not change. Controllers should
+freeze model, input and configuration identities (use a fixed `--ocr-config`
+snapshot), save acknowledged results durably before marking IDs done, keep
+only a bounded number of outstanding pages, and restart on failure/timeouts;
+the worker does not claim durability or deduplicate repeated IDs. Group
+matching configurations in one worker to avoid model cache eviction. A route
+that deliberately starts an isolated child process (e.g. low-memory Qwen2-VL)
+or uses an external OCR executable cannot gain the same model residency as an
+embedded model. Validate actual recognized text and device execution, not just
+`ok` or elapsed wall time, before reporting throughput.
+
 ### GUI — Settings → Smart OCR Pipeline
 
 A master toggle plus: source-type router, cleanup preset + the classical knobs,
