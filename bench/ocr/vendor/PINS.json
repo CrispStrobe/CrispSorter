@@ -1,8 +1,8 @@
 {
   "schema": "crispsorter-ocr-bench-pins-v1",
   "crispembed_repo": "CrispStrobe/CrispEmbed",
-  "crispembed_commit": "d842065436fddae00a89bbc89db56b92293a1b23",
-  "crispembed_commit_note": "Tag v0.17.20 = the CRISPEMBED_COMMIT pinned in .github/workflows/ci.yml and scripts/crispembed-runtime-lock.json.",
+  "crispembed_commit": "e93b58b89dfcf1919097360812c3e40a42b5fe81",
+  "crispembed_commit_note": "Tag v0.17.21 matches scripts/crispembed-runtime-lock.json; verified all four pinned upstream Git blobs (scorer, converter and two source manifests) are byte-identical to v0.17.20 / d842065436fddae00a89bbc89db56b92293a1b23. Existing hashes and gold corpus unchanged.",
   "vendored": {
     "crispembed_score.py": {
       "upstream_path": "tools/kaggle/ocr-real-scans/score.py",
