@@ -4,7 +4,7 @@ For document review, word evidence, full-passage corrections, and partial OCR
 with a before/after preview, see [OCR document workspace](ocr-workspace.md).
 For library task presets and recovery, see
 [Library workflows](library-workflows.md#ocr-recovery). The bundled runtime is
-pinned to CrispEmbed **0.17.16** in
+pinned to CrispEmbed **0.17.21** in
 [`scripts/crispembed-runtime-lock.json`](../scripts/crispembed-runtime-lock.json).
 Available operations depend on the installed build and models; an engine name
 in configuration is not evidence that it has been qualified on a document type.
@@ -209,7 +209,16 @@ until the stream completes, and structured/searchable export still retains
 its page assets, so `--stream-pages` cannot be combined with non-text renders.
 Interactive review/import and normal indexing are unchanged.
 
+For long text jobs, add `--page-journal DIR` to the standalone `ocr`
+command with `--stream-pages`. The [journal guide](ocr-journal.md) explains
+how to replay completed pages after an interruption and publish a new output.
+
 ### CLI — resident OCR batch worker
+
+The examples below use the default text worker. For the optional
+[structured Paddle profile](ocr-paddle-worker.md), pass `--paddle-profile`
+when starting the worker. That mode uses a separate local native library,
+supports concurrent regions within a page and returns block evidence.
 
 For a corpus of independent page images, launch one local worker process and
 send NDJSON requests (one JSON object per line) on its stdin. The worker emits
@@ -237,8 +246,7 @@ the worker process itself, never inside a request; `--offline` keeps benchmark
 runs independent of downloads. The worker requires noninteractive stdin so a
 model-download prompt cannot consume protocol input.
 
-This is a resident **serial-per-worker** interface, not simultaneous native
-generation or continuous GPU batching. The existing GUI queue, reviewed
+The default worker processes each request serially. The existing GUI queue, reviewed
 document workflow and structured exports do not change. Controllers should
 freeze model, input and configuration identities (use a fixed `--ocr-config`
 snapshot), save acknowledged results durably before marking IDs done, keep

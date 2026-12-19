@@ -71,9 +71,32 @@ and synthetic worker cases, not a finished all-platform native qualification.
 | CS-TH06 (evaluation only) | [#133](https://github.com/CrispStrobe/CrispSorter/pull/133), merge `d1c2a517`: offline class qualification and holdout comparison, correct/complete/latency/cost gates, structural review requirement. 7 focused and 48/48 integrated benchmark tests pass. | Independently labeled real corpus, classifier accuracy, permissive/qualified model choice, native runtime routing integration and user-facing evidence remain pending. No changed automatic routes. |
 | CS-TH03 (first bounded headless path) | [#134](https://github.com/CrispStrobe/CrispSorter/pull/134), merge `a25e9452`: opt-in `--stream-pages` for plaintext OCR/resident worker; overlapping raster/recognition, at most current+next source PNG, ordered output and cleanup. 18 production page-source tests with/without PDF support, real two-page rotated PDFium geometry/pixel parity, 5 CLI/parser controls passed. | Full native real TIFF OCR parity CI [50483247048](https://github.com/CrispStrobe/CrispSorter/actions/runs/50483247048) queued; structured/interactive/index paths unchanged; full in-memory page pipeline and per-page durable production job still open. |
 
-Next: wait for exact native vendor gates, integrate an immutable qualified
-release with owned batch API/EOS/structured-output capabilities, implement
-CS-TH04 production journal (benchmark receipts alone do not close it), connect
-the headless bounded producer to actual multi-sequence worker, and qualify
-CS-TH05/06/07/08/09 on matched corpus. No paid GPU job submitted. No throughput
-or default-model promotion.
+## Resident document and recovery paths
+
+- **CS-TH01/03/05.** The [local Paddle profile](ocr-paddle-worker.md) loads
+  the ABI 1 implementation from [CrispEmbed #326](https://github.com/CrispStrobe/CrispEmbed/pull/326)
+  using an explicit library hash and fixed model hashes. It supports ordered
+  blocks, Markdown, optional correction and bounded TIFF/PDF raster streaming.
+  The desktop release lock remains at 0.17.21. A standalone executable
+  isolates the profile from the linked library in the CLI.
+- **CS-TH02/06/07.** The [resident benchmark](../bench/ocr/README.md#paddle-document-profile)
+  checks EOS IDs, profile, source, structure and device placement on replay.
+  The [CPU captures](../bench/ocr/tests/captures/paddle-cpu.json) cover the
+  original, quarter-turned and tilted table. Each retained its caption and
+  six rows of five cells. With correction off the PNG and two TIFF frames
+  matched the same-build single-slot control on all 189 IDs and confidence
+  values. A cap of one token marked both regions truncated. Cell contents
+  remain unscored. A [two-column run](../bench/ocr/tests/captures/columns-cpu.json)
+  had zero word errors and 44 newline differences across 2,981 characters.
+  No GPU or corpus rate is established.
+- **CS-TH04.** The [text journal](ocr-journal.md) resumes a standalone
+  streamed job with fixed inputs, executable, models and settings. An
+  isolated process test killed the worker during the second TIFF page.
+  Restart reused the first page and published the ordered text once.
+  The test used the production journal and raster code with a substitute
+  recognizer. Structured-worker journals and interactive recovery remain open.
+
+Before changing defaults, qualify a released native library in the complete
+application, including isolated worker packaging on each platform. Benchmark against
+independent gold pages and real GPUs before enabling dynamic routing.
+Multi-device throughput, end-to-end indexing and the background UI remain open.

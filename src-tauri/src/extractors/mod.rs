@@ -96,6 +96,7 @@ pub mod layout;
 pub mod math_ocr;
 pub mod ocr;
 pub mod ocr_crispembed;
+pub(crate) mod ocr_journal;
 #[cfg(any(feature = "crispembed", test))]
 mod ovis_input;
 pub mod ocr_worker;

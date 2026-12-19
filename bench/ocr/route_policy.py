@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import sys
 
+import paddle_resident
 import resident
 import runner
 
@@ -105,6 +106,8 @@ def read_candidates(specs, labels):
         require(session.get("schema") == resident.SCHEMA, f"{name}: unsupported resident receipt schema")
         require(session.get("manifest_sha256") == manifest_sha, f"{name}: manifest identity mismatch (including pinned text/image/tags/order)")
         require((session.get("engine") or {}).get("id") == name, f"{name}: candidate name does not equal recorded engine ID")
+        if name == paddle_resident.ENGINE:
+            paddle_resident.check_session(session)
         require(is_sha(session.get("binary_sha256")), f"{name}: missing binary digest")
         rank, n = runner.parse_shard(session["shard"])
         expected = [p["id"] for p in resident.select_shard(list(labels.values()), session["shard"])]
@@ -137,8 +140,16 @@ def read_candidates(specs, labels):
             row = r.get("response") or {}
             require(row.get("id") == pid and isinstance(row.get("ok"), bool), f"{name}/{pid}: malformed result")
             require(not row["ok"] or isinstance(row.get("text"), str), f"{name}/{pid}: missing text")
-            # Keep only results needed for scoring and hashes. The output report never includes text.
-            entry["records"][pid] = dict(row=row, latency_s=r.get("request_wall_s"))
+            # Hash the actual document before discarding bulky per-region token
+            # arrays. Never use a separate digest supplied by the worker.
+            structure = row.get("structure")
+            if name == paddle_resident.ENGINE and row["ok"]:
+                paddle_resident.validate(row, p, session["engine"], session["device"])
+                structure = row["document"]
+            structure_sha = (runner.sha256_bytes(resident.json_line(structure).encode())
+                             if p["requires_structure"] and isinstance(structure, (dict, list)) else None)
+            compact = {key: row.get(key) for key in ("ok", "text", "truncated", "finish_reason")}
+            entry["records"][pid] = dict(row=compact, latency_s=r.get("request_wall_s"), structure_sha256=structure_sha)
     return engines
 
 
@@ -181,8 +192,7 @@ def qualify_page(p, candidate, review, scorer, args, hourly_cost):
     if p["requires_structure"]:
         # A text-only result cannot establish layout/geometry correctness. Require
         # a separately exposed structure artifact plus review binding its exact digest.
-        structure = row.get("structure")
-        structure_digest = runner.sha256_bytes(resident.json_line(structure).encode()) if isinstance(structure, (dict, list)) else None
+        structure_digest = candidate["structure_sha256"]
         result["structure_sha256"] = structure_digest
         if review is not None and review.get("structure_sha256") is not None:
             require(is_sha(review["structure_sha256"]) and review["structure_sha256"] == structure_digest,
@@ -219,9 +229,12 @@ def totals(rows):
 
 def comparable(entry, baseline):
     a, b = entry["provenance"], baseline["provenance"]
-    keys = ("binary_sha256", "device", "hardware", "profile_mode", "warmup", "allow_download", "shard_count")
+    keys = ("binary_sha256", "device", "hardware", "warmup", "allow_download", "shard_count")
     problems = [k for k in keys if a.get(k) != b.get(k)]
-    if a["profile_mode"] != "isolated-empty-at-start" or b["profile_mode"] != "isolated-empty-at-start":
+    # The explicit native engine never reads the saved app settings. Its
+    # worker-level model and library pins were checked in read_candidates.
+    if any(entry["profile_mode"] != ("explicit-pinned-paddle" if entry["engine"]["id"] == paddle_resident.ENGINE
+                                     else "isolated-empty-at-start") for entry in (a, b)):
         problems.append("isolated_profile_not_proven")
     # Nonempty explicit file receipts are provenance of supplied artifacts, not proof
     # of backend/model residency. Native qualification remains an external gate.
