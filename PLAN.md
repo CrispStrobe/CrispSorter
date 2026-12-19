@@ -13,6 +13,23 @@ security. Existing dated entries below describe historical work and constraints;
 they do not add approval or evidence requirements to normal retries.
 
 
+## Structured Paddle page journal — 19 December 2026
+
+[PR 138](https://github.com/CrispStrobe/CrispSorter/pull/138) adds an opt-in
+`--page-journal DIR` to the isolated structured Paddle worker for
+`--stream-pages` requests. The manifest binds source bytes, format, profile
+digest, worker executable, engine and pinned model hashes; atomic per-page
+records commit each structured page before the next page runs; `complete.json`
+records ordered page/text/Markdown digests; an exclusive lock protects the
+directory. Restart re-renders the source, checks committed pixels and geometry
+and recognizes only missing pages. Changed identity, damaged/swapped records,
+gaps and mismatched completion markers fail closed. Local isolated worker tests
+pass 33/33, including interruption on page 2, resumed reuse, zero-recognition
+replay, lock exclusivity, source/profile/worker mismatch and tamper rejection.
+No real-model or hosted run executed; interactive review, GUI/index journaling
+and production queue integration remain open. See the
+[worker guide](docs/ocr-paddle-worker.md#resume-a-structured-paddle-job).
+
 ## Current release and provider follow-up — 13 November 2026
 
 - Version 0.15.4 remains an unpublished standard release. Linux, Windows,
