@@ -488,6 +488,41 @@ jobs:
           assert not missing, (missing, text)
           print("offline OCR after `models pull`:", text.strip())
           PY
+          # Actual native resident-worker path with the same already installed
+          # model and fixture. A missing page must not evict the warm model or
+          # stop the next request. Verify the operation receipt's cache hit.
+          python3 - "$cli" "${RUNNER_TEMP}/ocr-cli.json" <<'PY'
+          import json, pathlib, subprocess, sys
+          expected = json.load(open(sys.argv[2]))["text"]
+          fixture = pathlib.Path("tests/quality/ocr-task.png").resolve()
+          args = ["--engine", "tesseract", "--language", "eng"]
+          requests = [
+              {"id": "p1", "path": str(fixture), "args": args},
+              {"id": "missing", "path": str(fixture.with_name("absent-ocr-fixture.png")), "args": args},
+              {"id": "p2", "path": str(fixture), "args": args},
+          ]
+          result = subprocess.run(
+              [sys.argv[1], "ocr-batch-worker", "--offline", "--log-verbosity", "debug"],
+              input="".join(json.dumps(request) + "\n" for request in requests),
+              text=True, capture_output=True, timeout=600,
+          )
+          assert result.returncode == 0, result.stderr[-4000:]
+          rows = [json.loads(line) for line in result.stdout.splitlines()]
+          assert [row["id"] for row in rows] == ["p1", "missing", "p2"], rows
+          for row in (rows[0], rows[2]):
+              assert row["ok"] and row["text"] == expected, row
+          assert not rows[1]["ok"] and rows[1]["error"], rows[1]
+          events = [
+              json.loads(line.split("operation ", 1)[1])
+              for line in result.stderr.splitlines() if line.startswith("[debug] operation ")
+          ]
+          warm = [event for event in events if event["operation"] == "ocr.pipeline"
+                  and event.get("stage") == "models_ready" and event["context"].get("reused") is True]
+          loads = [event for event in events if event["operation"] == "ocr.pipeline"
+                   and event.get("stage") == "loading_models"]
+          assert len(loads) == 1 and len(warm) == 1, (loads, warm, result.stderr[-4000:])
+          print("resident OCR: two equivalent outputs, one native model load, one cache hit; failed page isolated")
+          PY
 
       - name: Compile the generated OCR qualification tools against the pinned runtime
         if: github.event_name != 'workflow_dispatch' || (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live')

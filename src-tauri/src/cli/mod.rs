@@ -42,6 +42,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod ocr_options;
+mod ocr_batch_worker;
 mod pdf_options;
 
 /// Subcommand names our CLI knows about. main.rs uses this for the
@@ -64,7 +65,7 @@ mod pdf_options;
 /// from the clap tree so it cannot drift again.
 pub const SUBCOMMANDS: &[&str] = &[
     "version", "doctor", "catalog", "index", "batch", "chat", "images",
-    "sync", "ocr", "kie", "table", "math-ocr", "zone", "pdf", "docx", "convert",
+    "sync", "ocr", "ocr-batch-worker", "kie", "table", "math-ocr", "zone", "pdf", "docx", "convert",
     "search", "watch", "drives", "secrets", "intended-purpose", "models", "manpage", "completion", "help", "--help", "-h",
     "--version", "-V",
 ];
@@ -375,6 +376,10 @@ enum Command {
         #[arg(long)]
         tess_model_dir: Option<String>,
     },
+    /// Persistent text-only OCR worker: request/response NDJSON on stdin/stdout.
+    /// Keep model contexts resident across pages. Use a controller for timeouts,
+    /// durable result storage, resume, and multi-GPU scheduling.
+    OcrBatchWorker,
     /// Key-information extraction — pull structured fields from a document.
     /// OCRs the file, then runs zero-shot NER for the given field labels →
     /// `(label, value, score)`. GLiNER-backed (flat text); the same labels,
@@ -2399,22 +2404,8 @@ fn run_on_current_stack() -> ExitCode {
             Ok(())
         }
         Command::Manpage { out } => cmd_manpage(out),
-        Command::Ocr {
-            file, ocr_config, data_dir, engine, language, cpu_pixel_budget, source_type, det_model, rec_model, cleanup, denoise,
-            nafnet_model, layout, layout_engine, layout_threshold, drop_headers_footers,
-            punct_model, min_chars, min_confidence, render, out, pdfa, stamp,
-            sr, sr_model, sr_max_px, sr_engine, restore, restore_model, dewarp,
-            restore_engine, restore_task, dewarp_engine,
-            vlm_ocr_model, vlm_ocr_engine, truecase_model, lid_model, tess_model_dir,
-        } => cmd_ocr(
-            cli.format, file, engine, language, cpu_pixel_budget, source_type, det_model, rec_model, cleanup,
-            denoise, nafnet_model, layout, layout_engine, layout_threshold, drop_headers_footers,
-            punct_model, min_chars, min_confidence, render, out, pdfa, stamp,
-            sr, sr_model, sr_max_px, sr_engine, restore, restore_model, dewarp,
-            restore_engine, restore_task, dewarp_engine,
-            vlm_ocr_model, vlm_ocr_engine, truecase_model, lid_model, tess_model_dir,
-            ocr_config, data_dir, explicit_ocr,
-        ),
+        command @ Command::Ocr { .. } => dispatch_ocr(command, cli.format, explicit_ocr, None),
+        Command::OcrBatchWorker => ocr_batch_worker::run(),
         Command::Kie { file, labels, threshold, lilt, lilt_model, data_dir, ocr_config } => {
             cmd_kie(cli.format, file, labels, threshold, lilt, lilt_model, data_dir, ocr_config)
         }
@@ -2439,6 +2430,34 @@ fn run_on_current_stack() -> ExitCode {
 }
 
 // ── ad-hoc OCR ───────────────────────────────────────────────────────────────
+
+/// Reuse exactly the single-file CLI options in the persistent protocol.
+fn dispatch_ocr(
+    command: Command,
+    format: OutFormat,
+    explicit_ocr: std::collections::HashSet<String>,
+    batch_response: Option<&mut Option<serde_json::Value>>,
+) -> Result<(), String> {
+    match command {
+        Command::Ocr {
+            file, ocr_config, data_dir, engine, language, cpu_pixel_budget, source_type, det_model, rec_model, cleanup, denoise,
+            nafnet_model, layout, layout_engine, layout_threshold, drop_headers_footers,
+            punct_model, min_chars, min_confidence, render, out, pdfa, stamp,
+            sr, sr_model, sr_max_px, sr_engine, restore, restore_model, dewarp,
+            restore_engine, restore_task, dewarp_engine,
+            vlm_ocr_model, vlm_ocr_engine, truecase_model, lid_model, tess_model_dir,
+        } => cmd_ocr(
+            format, file, engine, language, cpu_pixel_budget, source_type, det_model, rec_model, cleanup,
+            denoise, nafnet_model, layout, layout_engine, layout_threshold, drop_headers_footers,
+            punct_model, min_chars, min_confidence, render, out, pdfa, stamp,
+            sr, sr_model, sr_max_px, sr_engine, restore, restore_model, dewarp,
+            restore_engine, restore_task, dewarp_engine,
+            vlm_ocr_model, vlm_ocr_engine, truecase_model, lid_model, tess_model_dir,
+            ocr_config, data_dir, explicit_ocr, batch_response,
+        ),
+        _ => Err("expected OCR command".into()),
+    }
+}
 
 /// Run the configurable OCR pipeline on a single file and print/write the
 /// result in the chosen render format (text / hOCR / ALTO / searchable PDF).
@@ -2484,10 +2503,14 @@ fn cmd_ocr(
     ocr_config: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     explicit: std::collections::HashSet<String>,
+    batch_response: Option<&mut Option<serde_json::Value>>,
 ) -> Result<(), String> {
     use crate::extractors::ocr_render::OcrOutputFormat;
     use crate::extractors::{OcrCleanupSpec, OcrPipelineConfig, OcrStageSpec};
 
+    if batch_response.is_some() && (render != "text" || out_path.is_some() || pdfa || stamp.is_some()) {
+        return Err("OCR batch worker accepts only text output, without --out, --pdfa or --stamp".into());
+    }
     if !file.exists() {
         return Err(format!("file not found: {}", file.display()));
     }
@@ -2592,6 +2615,14 @@ fn cmd_ocr(
     if fmt == OcrOutputFormat::Text {
         let doc = crate::extractors::extract_text_from_path_with_opts(&file, options)
             .map_err(|e| format!("OCR failed: {e:#}"))?;
+        if let Some(response) = batch_response {
+            *response = Some(serde_json::json!({
+                "engine": engine,
+                "chars": doc.full_text.chars().count(),
+                "text": doc.full_text,
+            }));
+            return Ok(());
+        }
         if let Some(p) = &out_path {
             write_ocr_output(p, doc.full_text.as_bytes())?;
             return Ok(());
