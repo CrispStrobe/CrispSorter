@@ -9,6 +9,7 @@ flight, and a rerun with the same run id resumes.
 
 | File | Role |
 |---|---|
+| `resident.py` | offline same-process throughput benchmark (`prepare`, `run`, `retry-manifest`, `combine-shards`) using stdin/stdout NDJSON; complements the per-page runner |
 | `runner.py` | the runner (`run`, `plan`, `engines`); stdlib + `huggingface_hub` (+ `rapidfuzz`, `pyarrow` optional) |
 | `summarize.py` | leaderboard (markdown + CSV) for a run, uploaded next to the results |
 | `engines.json` | engine configurations: CLI engine, extra args/env, devices, timeouts, CPU job grouping |
@@ -86,6 +87,116 @@ averaging only successes rewards engines that fail on hard pages.
 Each unit JSON records the exact argv, requested/effective settings, input sha256 + ground
 truth sha256, binary sha256 + git sha, scorer sha256, host, licence acceptance, timing,
 memory, GPU and the full recognised text (so it can be re-scored later).
+
+## Resident-process throughput comparison
+
+The existing per-page runner measures process-per-page latency and quality. It is not a
+sustained-throughput benchmark: its separate warm-up process cannot keep model weights
+resident in subsequent processes. `resident.py` is a separate, local-first benchmark for
+`crispsorter ocr-batch-worker` (requires a build exposing that command). It deliberately
+uses a single child process per invocation and never restarts it to hide a crash or timeout.
+Use it to quantify residence and scheduling improvements; it does **not** make the current
+sequential worker a native continuous-batching implementation.
+
+1. Prepare hash-verified input files **before** timing (this command may download the
+   existing pinned public evaluation corpus). Alternatively provide a local JSON Lines
+   manifest, one already rendered page per row:
+
+   ```sh
+   python3 bench/ocr/resident.py prepare --corpus gold-v1 --cache-dir /tmp/ocr-corpus \
+       --out /tmp/ocr-corpus/pages.jsonl
+   ```
+
+   Manifest row fields: `id` (unique stable safe ID), `path` (relative to manifest or
+   absolute), `sha256` (required input image hash), optional `ground_truth` (human-verified
+   string, including empty string for a verified blank), `tags` (e.g. `["en","prose"]` or
+   `["receipt"]`). A missing or null `ground_truth` is deliberately *unverified*, not a
+   perfect match. For an apples-to-apples run against the Britannica reference, create a
+   manifest with the same page IDs and 2,400-pixel longest-edge scan derivatives; compare
+   recognition to an independently transcribed subset, not the reference model's output
+   treated as gold. Record regions, layout, truncations and tables separately from text CER.
+
+2. Choose a single engine configuration (ID in `engines.json`) for the entire worker;
+   pre-provision licensed model assets and provide their cache. No cloud job, automatic
+   remote upload or model download is initiated by the benchmark by default. `--allow-download`
+   opts in to native provisioning and includes its time in the first response/all-in figure.
+   `--accept-license` is explicit, never implicit. For example:
+
+   ```sh
+   python3 bench/ocr/resident.py run --binary /path/to/crispsorter \
+       --manifest /tmp/ocr-corpus/pages.jsonl --engine ppocrv6 --device cpu \
+       --model-cache /path/to/model-cache --output /tmp/bench-resident-001 \
+       --warmup 1 --max-cer .1 --min-recall .9 --require-quality
+   ```
+
+   `--ocr-arg=--model --ocr-arg=<pinned-model>` adds explicit single-file OCR flags; use the
+   same resolution, model, runtime lock, flags and sampling for each comparison. The script
+   records the CLI binary SHA, build metadata if available, stable corpus identity, each
+   input hash, pinned scorer, engine configuration, relevant runtime controls and host.
+   An empty isolated app profile (inside the run directory) prevents saved user settings
+   from changing the benchmark configuration. Repeat `--model-file /path/to/weights.gguf`
+   to capture each explicitly selected weight/artifact filename, size and digest before
+   timing. This records the supplied artifact, not proof the native engine loaded it.
+   Preserve native model-load/backend qualification evidence as well. `--warmup 1` repeats the chosen shard's first page once, in the **same process**,
+   before the scored pass. `--warmup 0` is cold-only (no warm rate). For mixed scripts the
+   model/language may reload: do not claim warm model residency across model switches.
+
+3. Per-page NDJSON requests/replies are streamed through a single worker, and each reply
+   is flushed/fsynced to `receipts.jsonl`. `session.json` is written first, `summary.json`
+   on completion, `*.page.json` hold quality results. No stdout diagnostics are mistaken
+   for OCR replies: malformed/missing/duplicate/mismatched IDs and process exits are
+   protocol failures, remaining pages are counted as not attempted. Request and session
+   deadlines abort that worker and preserve its completed receipts. A new measurement
+   uses a new output directory; a failed/partial session is not silently folded into a
+   successful throughput result. Export missing or failed pages to a new subset manifest with
+   `resident.py retry-manifest --manifest ORIGINAL --session-dir PRIOR --out RETRY.jsonl`.
+   Add `--require-completion` to retry even text-quality-passing pages lacking explicit
+   completion evidence. Reusable unannotated transcripts are not promoted to gold-passed.
+   This is a separate measurement, not a way to average interrupted attempts as one warm run.
+   Retain the output directory including stderr locally;
+   the full recognized text is present in the receipts, so handle private material accordingly.
+
+Metrics:
+
+- **First response** and **warm-up duration** include process launch, model setup and
+  the unscored request. The warm interval starts after the last warm-up receipt; the
+  all-in interval ends at worker shutdown. Both include IPC/receipt persistence but not
+  corpus staging, hash verification, remote transfer, offline scoring or report generation.
+  These are worker-throughput metrics, not total cloud-job time.
+- `worker_success_pages_per_s` counts worker success, while `quality_pass_pages_per_s`
+  counts only text passing the frozen gold gate. `confirmed_complete_quality_pages` requires
+  explicit non-truncation/stop evidence from the worker; if the CLI has no finish-reason
+  telemetry, completion is unverified even for good text. Failed, blank-unverified,
+  unannotated or truncated pages are never counted as quality-passed. `--require-quality`
+  makes any missing/failed text quality gate return nonzero.
+- OCR request p50/p95, worker-provided elapsed time and optional phase timings are reported
+  with sample counts; unavailable stage timings are absent, not invented. Scoring uses the
+  existing vendored CER/recall implementation and runs after shutdown.
+- GPU/peak memory telemetry uses the existing `nvidia-smi` polling helpers and Linux process
+  trees. Process GPU memory is evidence that some GPU resources were used, **not** proof
+  that every operation ran on GPU; strict backend verification is still required. A missing
+  sample is not interpreted as successful GPU inference. Supply per-worker hourly charge
+  via `--gpu-hourly-cost` for estimated compute cost per thousand gold-passed pages.
+- `--shard 0/4` … `--shard 3/4` gives disjoint, stable SHA-256 ID partitions; launch one
+  process per device and set its device visibility outside the script (e.g.
+  `CUDA_VISIBLE_DEVICES=0` on a dedicated node). Each needs a unique output directory.
+  Do not sum separate durations or assume linear GPU scaling: use simultaneously measured
+  cluster makespan for aggregate throughput and sum billed worker time for cost. The
+  manifest identity is independent of local mount paths. `resident.py combine-shards
+  --session-dir SHARD0 --session-dir SHARD1 --wall-seconds OBSERVED_CLUSTER_MAKESPAN`
+  verifies disjoint full-manifest shard identities and uses the supplied observed shared
+  makespan rather than deriving one from independent worker timings.
+
+Benchmark targets from the published [Britannica OCR dataset](https://huggingface.co/datasets/davanstrien/britannica-1st-3rd-ocr-1771-1797):
+3.31–3.35 layout/recognition pages/s/GPU, around 2.5 end-to-end including startup on RTX PRO
+6000 and USD 0.31 per 1,000 pages for that corpus. The published output contains truncated
+regions and is not proofread ground truth. These are comparison targets, not our measured
+performance. Record 100/1,000/full-corpus runs and 1/2/4-GPU makespan with failures and quality;
+compare on the same hardware and output schema. This benchmark alone cannot establish
+layout-structured parity or reference-equivalent throughput.
+
+Dry tests (no native binary, credentials, network or GPU):
+`python3 -m unittest discover -s bench/ocr/tests -p test_resident.py -v`.
 
 ## Optional OvisOCR2 comparison
 
