@@ -18,7 +18,8 @@ assert sys.argv[1] == "ocr-batch-worker"
 assert "--offline" in sys.argv
 for n, line in enumerate(sys.stdin):
     row = json.loads(line)
-    assert row["args"] == ["--engine", "fake", "--language", "eng"]
+    assert row["args"][:5] == ["--engine", "fake", "--language", "eng", "--data-dir"]
+    assert row["args"][5].endswith("/profile") and os.path.isdir(row["args"][5])
     text = open(row["path"]).read()
     if n == 0:
         time.sleep(0.06)

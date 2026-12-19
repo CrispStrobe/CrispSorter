@@ -361,7 +361,7 @@ def combine_shards(args):
         sessions.append((session, summary))
     first = sessions[0][0]
     _, total = runner.parse_shard(first["shard"])
-    common = ("manifest_sha256", "manifest_page_count", "binary_sha256", "engine", "device", "scorer", "max_cer", "min_recall", "warmup", "allow_download")
+    common = ("manifest_sha256", "manifest_page_count", "binary_sha256", "model_file_receipts", "engine", "device", "scorer", "max_cer", "min_recall", "warmup", "allow_download")
     ids, ranks = set(), set()
     for s, _ in sessions:
         rank, n = runner.parse_shard(s["shard"])
@@ -412,6 +412,13 @@ def run(args):
     if engine.get("license_gated") and not args.accept_license:
         raise ValueError("this configuration requires explicit --accept-license (check model terms)")
     engine = {**engine, "args": [*engine.get("args", []), *args.ocr_arg]}
+    if any(flag.split("=", 1)[0] == "--data-dir" for flag in engine["args"]):
+        raise ValueError("benchmark isolates its own --data-dir; do not override it")
+    model_file_receipts = []
+    for path in sorted(map(Path, args.model_file), key=lambda p: p.name):
+        model_file_receipts.append(dict(name=path.name, bytes=path.stat().st_size, sha256=runner.sha256_file(path)))
+    if len({r["name"] for r in model_file_receipts}) != len(model_file_receipts):
+        raise ValueError("model receipt file names must be distinct")
     binary = Path(args.binary).resolve()
     if not binary.is_file():
         raise ValueError("binary must identify a local executable file")
@@ -427,9 +434,12 @@ def run(args):
     scorer = runner.Scorer()
     outdir = Path(args.output).resolve()
     outdir.mkdir(parents=True, exist_ok=False)
+    profile = outdir / "profile"
+    profile.mkdir()
     identity = dict(schema=SCHEMA, manifest_sha256=manifest_identity(all_pages), shard=args.shard,
                     page_ids=[p["id"] for p in pages], manifest_page_count=len(all_pages), binary_sha256=runner.sha256_file(binary),
                     build_info=runner.find_build_info(binary), engine=engine, device=args.device,
+                    model_file_receipts=model_file_receipts, profile_mode="isolated-empty-at-start",
                     environment={k: env[k] for k in ("CUDA_VISIBLE_DEVICES", "OMP_NUM_THREADS", "GGML_NUM_THREADS",
                                                        "CRISPEMBED_QWEN2VL_NO_REPEAT_NGRAM", "CRISPEMBED_MAX_PIXELS",
                                                        "CRISPEMBED_VLM_RELEASE_COMPUTE") if k in env},
@@ -455,7 +465,7 @@ def run(args):
                 if left <= 0:
                     raise TimeoutError("session time budget exceeded")
                 try:
-                    row, elapsed = worker.request(dict(id=rid, path=p["path"], args=worker_args(engine, p["tags"])),
+                    row, elapsed = worker.request(dict(id=rid, path=p["path"], args=worker_args(engine, p["tags"]) + ["--data-dir", str(profile)]),
                                                   min(left, args.request_timeout or engine["timeout_s"][args.device]))
                 except (TimeoutError, ProtocolError) as e:
                     # No reload and no substitution: this is a single-process performance run.
@@ -493,6 +503,7 @@ def run(args):
     statuses = collections.Counter()
     kval, confirmed = 0, 0
     elapsed_ms = []
+    request_wall_s = []
     stage_ms = collections.defaultdict(list)
     with (outdir / "receipts.jsonl").open("r", encoding="utf-8") as receipts:
         for p in pages:
@@ -506,6 +517,8 @@ def run(args):
             kval += q["quality_pass"]
             confirmed += q["quality_pass"] and q.get("reported_complete", False)
             if rec:
+                if rec["request_wall_s"] is not None:
+                    request_wall_s.append(rec["request_wall_s"])
                 row = rec["response"]
                 v = row.get("elapsed_ms")
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0:
@@ -531,6 +544,7 @@ def run(args):
                    warm_quality_pass_pages_per_s=rate(kval, warm),
                    warm_worker_success_pages_per_s=rate(successes, warm),
                    completion_confirmed_pages_per_s=rate(confirmed, worker_end),
+                   request_wall_s=dict(p50=percentile(request_wall_s, .5), p95=percentile(request_wall_s, .95)),
                    worker_elapsed_ms=dict(p50=percentile(elapsed_ms, .5), p95=percentile(elapsed_ms, .95),
                                           mean=statistics.mean(elapsed_ms) if elapsed_ms else None),
                    stage_ms={k: dict(samples=len(v), total=sum(v), p50=percentile(v, .5), p95=percentile(v, .95)) for k, v in stage_ms.items()},
@@ -576,6 +590,7 @@ def main(argv=None):
     r.add_argument("--min-recall", type=float, default=.90, help="minimum word recall on receipt gold pages")
     r.add_argument("--require-quality", action="store_true", help="nonzero exit unless every gold page passes the quality gate")
     r.add_argument("--model-cache")
+    r.add_argument("--model-file", action="append", default=[], help="record size and SHA-256 of an explicitly preselected local weight file; repeat for each weights/artifact file")
     r.add_argument("--accept-license", action="store_true")
     r.add_argument("--allow-download", action="store_true", help="explicitly permit model downloads (cold timing includes them)")
     r.add_argument("--gpu-hourly-cost", type=float, help="estimated cost of the single charged GPU worker per hour")

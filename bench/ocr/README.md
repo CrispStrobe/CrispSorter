@@ -133,8 +133,11 @@ sequential worker a native continuous-batching implementation.
    same resolution, model, runtime lock, flags and sampling for each comparison. The script
    records the CLI binary SHA, build metadata if available, stable corpus identity, each
    input hash, pinned scorer, engine configuration, relevant runtime controls and host.
-   Also preserve the exact model files/digests and backend qualification evidence with
-   the run. `--warmup 1` repeats the chosen shard's first page once, in the **same process**,
+   An empty isolated app profile (inside the run directory) prevents saved user settings
+   from changing the benchmark configuration. Repeat `--model-file /path/to/weights.gguf`
+   to capture each explicitly selected weight/artifact filename, size and digest before
+   timing. This records the supplied artifact, not proof the native engine loaded it.
+   Preserve native model-load/backend qualification evidence as well. `--warmup 1` repeats the chosen shard's first page once, in the **same process**,
    before the scored pass. `--warmup 0` is cold-only (no warm rate). For mixed scripts the
    model/language may reload: do not claim warm model residency across model switches.
 
