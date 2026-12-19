@@ -6,9 +6,10 @@ use libloading::Library;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CString};
-use std::fs::File;
-use std::io::{Cursor, IsTerminal, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Cursor, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
 const ENGINE: &str = "paddleocr-vl-1.8";
@@ -178,18 +179,19 @@ impl Worker {
     }
 
     fn recognize(&mut self, request: &Request) -> Result<Value, String> {
-        let mut response = if request.args == ["--engine", ENGINE, "--stream-pages"] {
-            stream_document(&request.path, |rgb| self.recognize_rgb(rgb))?
-        } else if request.args == ["--engine", ENGINE] {
+        let (stream, journal_dir) = parse_paddle_args(&request.args)?;
+        let mut response = if stream {
+            let profile = self.digest.clone();
+            let context = journal_dir.as_deref().map(|dir| JournalContext {
+                dir,
+                profile_sha256: &profile,
+            });
+            stream_document_with_journal(&request.path, context, |rgb| self.recognize_rgb(rgb))?
+        } else {
             let bytes = bounded_file(&request.path, 128 << 20)?;
             let mut response = self.recognize_rgb(decode(&bytes)?)?;
             response["source_sha256"] = json!(hex::encode(Sha256::digest(&bytes)));
             response
-        } else {
-            return Err(
-                "Paddle profile expects --engine paddleocr-vl-1.8 and optionally --stream-pages"
-                    .into(),
-            );
         };
         response["profile_sha256"] = json!(self.digest);
         Ok(response)
@@ -231,11 +233,379 @@ impl Worker {
     }
 }
 
+const JOURNAL_SCHEMA: &str = "crispsorter.paddle_journal.v1";
+const JOURNAL_COMPLETE_SCHEMA: &str = "crispsorter.paddle_journal_complete.v1";
+const MAX_JOURNAL_FILE: u64 = 64 * 1024 * 1024;
+
+fn digest_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn digest_file(path: &Path) -> Result<String, String> {
+    let mut hash = Sha256::new();
+    std::io::copy(&mut File::open(path).map_err(|e| e.to_string())?, &mut hash)
+        .map_err(|e| e.to_string())?;
+    Ok(hex::encode(hash.finalize()))
+}
+
+fn read_journal_file(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let path = dir.join(name);
+    let meta = fs::symlink_metadata(&path).map_err(|e| format!("journal file {name}: {e}"))?;
+    if !meta.file_type().is_file()
+        || meta.file_type().is_symlink()
+        || meta.len() == 0
+        || meta.len() > MAX_JOURNAL_FILE
+    {
+        return Err(format!("journal file {name} is not a bounded regular file"));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    File::open(&path)
+        .and_then(|f| f.take(MAX_JOURNAL_FILE + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("read journal file {name}: {e}"))?;
+    if bytes.len() as u64 > MAX_JOURNAL_FILE {
+        return Err(format!("journal file {name} exceeds its size limit"));
+    }
+    Ok(bytes)
+}
+
+fn sync_journal_dir(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        File::open(dir)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| format!("sync journal directory: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+fn write_journal_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_JOURNAL_FILE {
+        return Err(format!("journal file {name} would be empty or oversized"));
+    }
+    let target = dir.join(name);
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|e| format!("create journal temporary file: {e}"))?;
+    tmp.write_all(bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| format!("write journal file {name}: {e}"))?;
+    tmp.persist_noclobber(&target).map_err(|e| {
+        format!(
+            "journal file {name} already exists or cannot be committed: {}",
+            e.error
+        )
+    })?;
+    sync_journal_dir(dir)
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct JournalPage {
+    schema: String,
+    page_number: usize,
+    source_sha256: String,
+    profile_sha256: String,
+    rgb_sha256: String,
+    page: Value,
+    page_sha256: String,
+}
+
+struct JournalContext<'a> {
+    dir: &'a Path,
+    profile_sha256: &'a str,
+}
+
+// One immutable manifest binds the source, model profile and worker executable.
+// Every committed page is a separately complete record; complete.json is
+// written only after every streamed page has been processed and ordered.
+#[derive(Debug)]
+struct PaddleJournal {
+    dir: PathBuf,
+    _lock: File,
+    source_sha256: String,
+    profile_sha256: String,
+    pages: BTreeMap<usize, JournalPage>,
+    complete: Option<Value>,
+}
+
+fn page_sha256(page: &Value) -> Result<String, String> {
+    Ok(digest_hex(
+        &serde_json::to_vec(page).map_err(|e| e.to_string())?,
+    ))
+}
+
+impl PaddleJournal {
+    fn open(
+        dir: &Path,
+        source_sha256: &str,
+        profile_sha256: &str,
+        format: &str,
+    ) -> Result<Self, String> {
+        if !dir.is_absolute() {
+            return Err("Paddle page journal requires an absolute directory path".into());
+        }
+        match fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+            Ok(_) => return Err("Paddle page journal path must be a real directory".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir_all(dir).map_err(|e| format!("create Paddle page journal: {e}"))?;
+            }
+            Err(e) => return Err(format!("inspect Paddle page journal: {e}")),
+        }
+        let lock = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .open(dir.join(".lock"))
+            .map_err(|e| format!("open Paddle page journal lock: {e}"))?;
+        lock.try_lock()
+            .map_err(|_| "Paddle page journal is already in use by another worker".to_string())?;
+        let worker_sha256 = digest_file(&std::env::current_exe().map_err(|e| e.to_string())?)?;
+        let expected = json!({
+            "schema": JOURNAL_SCHEMA,
+            "engine": ENGINE,
+            "format": format,
+            "source_sha256": source_sha256,
+            "profile_sha256": profile_sha256,
+            "worker_sha256": worker_sha256,
+            "layout_sha256": LAYOUT,
+            "recognizer_sha256": RECOGNIZER,
+            "source_model_sha256": SOURCE,
+        });
+        let manifest_path = dir.join("manifest.json");
+        match fs::symlink_metadata(&manifest_path) {
+            Ok(_) => {
+                let bytes = read_journal_file(dir, "manifest.json")?;
+                let actual: Value = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("invalid journal manifest: {e}"))?;
+                if actual != expected {
+                    return Err(
+                        "Paddle page journal manifest does not match this source, profile, engine or worker"
+                            .into(),
+                    );
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let entries = fs::read_dir(dir)
+                    .map_err(|e| format!("list Paddle page journal: {e}"))?
+                    .filter_map(|entry| entry.ok())
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>();
+                if entries.iter().any(|name| {
+                    name == "complete.json"
+                        || (name.starts_with("page-") && name.ends_with(".json"))
+                }) {
+                    return Err("Paddle page journal has page records but no manifest".into());
+                }
+                write_journal_file(
+                    dir,
+                    "manifest.json",
+                    &serde_json::to_vec(&expected).map_err(|e| e.to_string())?,
+                )?;
+            }
+            Err(e) => return Err(format!("inspect Paddle page journal manifest: {e}")),
+        }
+
+        let mut pages = BTreeMap::new();
+        let entries = fs::read_dir(dir).map_err(|e| format!("list Paddle page journal: {e}"))?;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("page-") || !name.ends_with(".json") {
+                continue;
+            }
+            let digits = &name["page-".len()..name.len() - ".json".len()];
+            if digits.len() != 8 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("invalid Paddle page journal record name".into());
+            }
+            let number: usize = digits
+                .parse()
+                .map_err(|_| "invalid page number".to_string())?;
+            if number == 0 || name != format!("page-{number:08}.json") {
+                return Err("invalid Paddle page journal record name".into());
+            }
+            let bytes = read_journal_file(dir, &name)?;
+            let record: JournalPage = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("invalid journal page {number}: {e}"))?;
+            if record.schema != JOURNAL_SCHEMA
+                || record.page_number != number
+                || record.source_sha256 != source_sha256
+                || record.profile_sha256 != profile_sha256
+                || record.rgb_sha256.len() != 64
+                || !record.rgb_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                || record.page["page_number"] != json!(number)
+                || page_sha256(&record.page)? != record.page_sha256
+            {
+                return Err(format!(
+                    "journal page {number} is corrupt or from another job"
+                ));
+            }
+            if pages.insert(number, record).is_some() {
+                return Err("duplicate Paddle page journal record".into());
+            }
+        }
+        let contiguous = pages.keys().enumerate().all(|(i, n)| *n == i + 1);
+        if !contiguous {
+            return Err("Paddle page journal records are not contiguous from page 1".into());
+        }
+        let mut complete = None;
+        if let Ok(meta) = fs::symlink_metadata(dir.join("complete.json")) {
+            if !meta.is_file() {
+                return Err("Paddle page journal complete marker is not a file".into());
+            }
+            let bytes = read_journal_file(dir, "complete.json")?;
+            let marker: Value = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("invalid journal complete marker: {e}"))?;
+            let count = marker["page_count"]
+                .as_u64()
+                .filter(|n| *n > 0)
+                .ok_or("Paddle page journal complete marker has no page count")?
+                as usize;
+            let text = pages
+                .values()
+                .map(|p| p.page["text"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join(crate::extractors::page_source::PAGE_SEPARATOR);
+            let markdown = pages
+                .values()
+                .map(|p| p.page["markdown"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join(crate::extractors::page_source::PAGE_SEPARATOR);
+            if marker["schema"] != JOURNAL_COMPLETE_SCHEMA
+                || marker["source_sha256"] != source_sha256
+                || marker["profile_sha256"] != profile_sha256
+                || marker["text_sha256"] != digest_hex(text.as_bytes())
+                || marker["markdown_sha256"] != digest_hex(markdown.as_bytes())
+                || pages.len() != count
+                || marker["page_sha256"]
+                    .as_array()
+                    .filter(|a| a.len() == count)
+                    .is_none_or(|a| {
+                        a.iter().enumerate().any(|(i, sha)| {
+                            pages.get(&(i + 1)).map(|p| p.page_sha256.as_str()) != sha.as_str()
+                        })
+                    })
+            {
+                return Err(
+                    "Paddle page journal complete marker does not match its page records".into(),
+                );
+            }
+            complete = Some(marker);
+        }
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            _lock: lock,
+            source_sha256: source_sha256.to_owned(),
+            profile_sha256: profile_sha256.to_owned(),
+            pages,
+            complete,
+        })
+    }
+
+    fn committed(&self, number: usize) -> Option<&JournalPage> {
+        self.pages.get(&number)
+    }
+
+    fn next_page(&self) -> usize {
+        self.pages.len() + 1
+    }
+
+    fn write_page(&mut self, number: usize, rgb_sha256: &str, page: &Value) -> Result<(), String> {
+        if self.pages.contains_key(&number) {
+            return Err("refusing to replace a committed Paddle page".into());
+        }
+        if number != self.next_page() {
+            return Err("Paddle page journal records must be committed in source order".into());
+        }
+        let record = JournalPage {
+            schema: JOURNAL_SCHEMA.into(),
+            page_number: number,
+            source_sha256: self.source_sha256.clone(),
+            profile_sha256: self.profile_sha256.clone(),
+            rgb_sha256: rgb_sha256.to_owned(),
+            page: page.clone(),
+            page_sha256: page_sha256(page)?,
+        };
+        let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+        write_journal_file(&self.dir, &format!("page-{number:08}.json"), &bytes)?;
+        self.pages.insert(number, record);
+        Ok(())
+    }
+
+    fn finish(&self, pages: &[Value], text: &str, markdown: &str) -> Result<(), String> {
+        if pages.len() != self.pages.len() {
+            return Err("Paddle page journal has records beyond the completed source".into());
+        }
+        let mut digests = Vec::with_capacity(pages.len());
+        for (i, page) in pages.iter().enumerate() {
+            let sha = page_sha256(page)?;
+            if self.pages.get(&(i + 1)).map(|r| &r.page_sha256) != Some(&sha) {
+                return Err("Paddle page journal record does not match its output page".into());
+            }
+            digests.push(sha);
+        }
+        let marker = json!({
+            "schema": JOURNAL_COMPLETE_SCHEMA,
+            "source_sha256": self.source_sha256,
+            "profile_sha256": self.profile_sha256,
+            "page_count": pages.len(),
+            "page_sha256": digests,
+            "text_sha256": digest_hex(text.as_bytes()),
+            "markdown_sha256": digest_hex(markdown.as_bytes()),
+        });
+        if let Some(existing) = &self.complete {
+            if existing != &marker {
+                return Err(
+                    "Paddle page journal complete marker does not match the replayed output".into(),
+                );
+            }
+            return Ok(());
+        }
+        write_journal_file(
+            &self.dir,
+            "complete.json",
+            &serde_json::to_vec(&marker).map_err(|e| e.to_string())?,
+        )
+    }
+}
+
+fn parse_paddle_args(args: &[String]) -> Result<(bool, Option<PathBuf>), String> {
+    match args {
+        [flag, engine] if flag == "--engine" && engine == ENGINE => Ok((false, None)),
+        [flag, engine, stream] if flag == "--engine" && engine == ENGINE && stream == "--stream-pages" => {
+            Ok((true, None))
+        }
+        [flag, engine, stream, journal, dir]
+            if flag == "--engine"
+                && engine == ENGINE
+                && stream == "--stream-pages"
+                && journal == "--page-journal" =>
+        {
+            let dir = PathBuf::from(dir);
+            if dir.as_os_str().is_empty() || !dir.is_absolute() {
+                return Err("--page-journal requires an absolute directory path".into());
+            }
+            Ok((true, Some(dir)))
+        }
+        _ => Err(
+            "Paddle profile expects --engine paddleocr-vl-1.8 and optionally --stream-pages [--page-journal ABSOLUTE_DIR]"
+                .into(),
+        ),
+    }
+}
+
 // One NDJSON response per source, with an explicit array for multipage inputs.
 // The producer never owns the recognizer. An error drops the channel before
 // joining the producer, including when a late PDF or TIFF frame is malformed.
+#[cfg_attr(not(test), allow(dead_code))]
 fn stream_document(
     path: &Path,
+    recognize: impl FnMut(image::RgbImage) -> Result<Value, String>,
+) -> Result<Value, String> {
+    stream_document_with_journal(path, None, recognize)
+}
+
+fn stream_document_with_journal(
+    path: &Path,
+    journal: Option<JournalContext<'_>>,
     mut recognize: impl FnMut(image::RgbImage) -> Result<Value, String>,
 ) -> Result<Value, String> {
     use crate::extractors::page_source;
@@ -260,6 +630,16 @@ fn stream_document(
         &mut sha,
     )
     .map_err(|e| e.to_string())?;
+    let source_sha256 = hex::encode(sha.finalize());
+    let mut journal = match journal {
+        Some(ctx) => Some(PaddleJournal::open(
+            ctx.dir,
+            &source_sha256,
+            ctx.profile_sha256,
+            &ext,
+        )?),
+        None => None,
+    };
     let mut pages = Vec::new();
     let mut size = 0usize;
     let mut complete = true;
@@ -275,9 +655,41 @@ fn stream_document(
             index == pages.len() && expected == total && total.is_none_or(|n| index < n),
             "unexpected page order"
         );
-        let mut page = recognize(rgb).map_err(anyhow::Error::msg)?;
-        page["page_number"] = json!(index + 1);
-        page["size_points"] = json!(points);
+        let rgb_sha256 = digest_hex(rgb.as_raw());
+        let page = match journal.as_mut() {
+            Some(j) => {
+                if let Some(record) = j.committed(index + 1) {
+                    anyhow::ensure!(
+                        record.rgb_sha256 == rgb_sha256,
+                        "Paddle page journal committed pixels changed"
+                    );
+                    let page = record.page.clone();
+                    anyhow::ensure!(
+                        page["page_number"] == json!(index + 1)
+                            && page["size_points"] == json!(points),
+                        "Paddle page journal page geometry changed"
+                    );
+                    page
+                } else {
+                    anyhow::ensure!(
+                        j.next_page() == index + 1,
+                        "Paddle page journal is missing a committed page"
+                    );
+                    let mut page = recognize(rgb).map_err(anyhow::Error::msg)?;
+                    page["page_number"] = json!(index + 1);
+                    page["size_points"] = json!(points);
+                    j.write_page(index + 1, &rgb_sha256, &page)
+                        .map_err(anyhow::Error::msg)?;
+                    page
+                }
+            }
+            None => {
+                let mut page = recognize(rgb).map_err(anyhow::Error::msg)?;
+                page["page_number"] = json!(index + 1);
+                page["size_points"] = json!(points);
+                page
+            }
+        };
         complete &= page["ok"] == true;
         truncated |= page["truncated"] == true;
         // Bound retained evidence independently of the raster queue. Reserve
@@ -301,9 +713,14 @@ fn stream_document(
     if pages.is_empty() || expected.is_some_and(|n| n != pages.len()) {
         return Err("incomplete page stream".into());
     }
-    let mut out = json!({"ok":complete, "engine":ENGINE, "source_sha256":hex::encode(sha.finalize()),
-        "page_count":pages.len(), "text":text.join(page_source::PAGE_SEPARATOR),
-        "markdown":markdown.join(page_source::PAGE_SEPARATOR), "truncated":truncated,
+    let text_joined = text.join(page_source::PAGE_SEPARATOR);
+    let markdown_joined = markdown.join(page_source::PAGE_SEPARATOR);
+    if let Some(j) = journal.as_ref() {
+        j.finish(&pages, &text_joined, &markdown_joined)?;
+    }
+    let mut out = json!({"ok":complete, "engine":ENGINE, "source_sha256":source_sha256,
+        "page_count":pages.len(), "text":text_joined,
+        "markdown":markdown_joined, "truncated":truncated,
         "finish_reason":if truncated {"length"} else if complete {"stop"} else {"error"}});
     if !complete {
         out["error"] = json!("incomplete recognition in page stream");
@@ -638,6 +1055,178 @@ mod tests {
             .write_image(&[80; 8 * 12 * 3], 8, 12, image::ExtendedColorType::Rgb8)
             .unwrap();
         assert_eq!(decode(&bytes).unwrap().dimensions(), (12, 8));
+    }
+
+    fn tiff_pages(levels: &[u8]) -> (tempfile::NamedTempFile, PathBuf) {
+        use tiff::encoder::{colortype, TiffEncoder};
+        let temp = tempfile::Builder::new().suffix(".tiff").tempfile().unwrap();
+        {
+            let mut enc = TiffEncoder::new(File::create(temp.path()).unwrap()).unwrap();
+            for level in levels {
+                enc.write_image::<colortype::Gray8>(8, 8, &[*level; 64])
+                    .unwrap();
+            }
+        }
+        let source = temp.path().canonicalize().unwrap();
+        (temp, source)
+    }
+
+    #[test]
+    fn structured_journal_resumes_commits_and_rejects_tampering() {
+        let (_first, source) = tiff_pages(&[32, 98]);
+        let (_second, other_source) = tiff_pages(&[33, 98]);
+        let root = tempfile::tempdir().unwrap();
+        let job = root.path().join("job");
+        let profile = "a".repeat(64);
+        let source_sha = digest_file(&source).unwrap();
+        let text_of = |rgb: image::RgbImage| {
+            let mut d = page();
+            d["blocks"][0]["text"] = json!(rgb.as_raw()[0].to_string());
+            project(d, &settings())
+        };
+        let baseline = stream_document(&source, |rgb| text_of(rgb)).unwrap();
+        let mut calls = Vec::new();
+        let err = stream_document_with_journal(
+            &source,
+            Some(JournalContext {
+                dir: &job,
+                profile_sha256: &profile,
+            }),
+            |rgb| {
+                let level = rgb.as_raw()[0];
+                calls.push(level);
+                if level == 98 {
+                    return Err("interrupted page".into());
+                }
+                text_of(rgb)
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("page 2"), "{err}");
+        assert_eq!(calls, [32, 98]);
+        assert!(job.join("manifest.json").is_file());
+        assert!(job.join("page-00000001.json").is_file());
+        assert!(!job.join("page-00000002.json").exists());
+        assert!(!job.join("complete.json").exists());
+
+        calls.clear();
+        let resumed = stream_document_with_journal(
+            &source,
+            Some(JournalContext {
+                dir: &job,
+                profile_sha256: &profile,
+            }),
+            |rgb| {
+                calls.push(rgb.as_raw()[0]);
+                text_of(rgb)
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, [98]);
+        assert_eq!(resumed, baseline);
+        assert!(job.join("page-00000002.json").is_file());
+        assert!(job.join("complete.json").is_file());
+
+        calls.clear();
+        let replayed = stream_document_with_journal(
+            &source,
+            Some(JournalContext {
+                dir: &job,
+                profile_sha256: &profile,
+            }),
+            |rgb| {
+                calls.push(rgb.as_raw()[0]);
+                text_of(rgb)
+            },
+        )
+        .unwrap();
+        assert!(calls.is_empty());
+        assert_eq!(replayed, baseline);
+
+        // A job directory is exclusive while one worker holds its lock.
+        let first = PaddleJournal::open(&job, &source_sha, &profile, "tiff").unwrap();
+        let err = PaddleJournal::open(&job, &source_sha, &profile, "tiff").unwrap_err();
+        assert!(err.contains("already in use"), "{err}");
+        drop(first);
+        drop(PaddleJournal::open(&job, &source_sha, &profile, "tiff").unwrap());
+
+        // Source, profile and worker identity are bound by the manifest.
+        let err = stream_document_with_journal(
+            &other_source,
+            Some(JournalContext {
+                dir: &job,
+                profile_sha256: &profile,
+            }),
+            |rgb| text_of(rgb),
+        )
+        .unwrap_err();
+        assert!(err.contains("manifest does not match"), "{err}");
+        let other_profile = "b".repeat(64);
+        let err = stream_document_with_journal(
+            &source,
+            Some(JournalContext {
+                dir: &job,
+                profile_sha256: &other_profile,
+            }),
+            |rgb| text_of(rgb),
+        )
+        .unwrap_err();
+        assert!(err.contains("manifest does not match"), "{err}");
+
+        // A swapped or damaged committed page is refused, not silently rebuilt.
+        let page_path = job.join("page-00000001.json");
+        let good_page = fs::read(&page_path).unwrap();
+        let mut record: Value = serde_json::from_slice(&good_page).unwrap();
+        record["page"]["document"]["blocks"][0]["text"] = json!("tampered");
+        fs::write(&page_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        let err = PaddleJournal::open(&job, &source_sha, &profile, "tiff").unwrap_err();
+        assert!(err.contains("corrupt") || err.contains("complete"), "{err}");
+        fs::write(&page_path, &good_page).unwrap();
+
+        let complete_path = job.join("complete.json");
+        let good_complete = fs::read(&complete_path).unwrap();
+        let mut marker: Value = serde_json::from_slice(&good_complete).unwrap();
+        marker["text_sha256"] = json!("0".repeat(64));
+        fs::write(&complete_path, serde_json::to_vec(&marker).unwrap()).unwrap();
+        let err = PaddleJournal::open(&job, &source_sha, &profile, "tiff").unwrap_err();
+        assert!(err.contains("complete marker"), "{err}");
+        fs::write(&complete_path, &good_complete).unwrap();
+        assert!(PaddleJournal::open(&job, &source_sha, &profile, "tiff").is_ok());
+
+        let ok = |args: &[&str]| {
+            parse_paddle_args(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        assert!(ok(&["--engine", ENGINE]).unwrap() == (false, None));
+        assert!(ok(&["--engine", ENGINE, "--stream-pages"]).unwrap() == (true, None));
+        assert!(
+            ok(&[
+                "--engine",
+                ENGINE,
+                "--stream-pages",
+                "--page-journal",
+                "/tmp/j"
+            ])
+            .unwrap()
+                == (true, Some(PathBuf::from("/tmp/j")))
+        );
+        assert!(ok(&[
+            "--engine",
+            ENGINE,
+            "--stream-pages",
+            "--page-journal",
+            "relative"
+        ])
+        .is_err());
+        assert!(ok(&["--engine", ENGINE, "--page-journal", "/tmp/j"]).is_err());
+        assert!(ok(&[
+            "--engine",
+            ENGINE,
+            "--stream-pages",
+            "--page-journal",
+            "/tmp/j",
+            "extra"
+        ])
+        .is_err());
     }
 
     #[test]
