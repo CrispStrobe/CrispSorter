@@ -187,6 +187,28 @@ forces OCR even on PDFs that already have a text layer (explicit request).
 > The output format flag is `--render` (not `--format`) — `-f/--format` is the
 > reserved global JSON/text envelope selector.
 
+For large multi-page PDFs or TIFFs, opt in to bounded page raster prefetch:
+
+```bash
+crispsorter ocr book.pdf --engine tesseract --language eng --stream-pages --offline
+crispsorter ocr scans.tiff --stream-pages --out scans.txt --offline
+```
+
+This text-only experimental path overlaps rasterization of the next page with
+recognition of the current one. At most two source raster PNGs are kept; OCR's
+own preprocessing assets and the final text are additional resources. It uses
+the same raster conversion, DPI/physical geometry and orientation policy as
+the collecting path. TIFF totals are unknown until decoding completes. Any
+late decode, render or recognition failure still rejects the complete document
+output, and the producer joins and drops its temporary pages on error. Use
+`--stream-pages` as a request argument in a resident OCR worker as well.
+
+This is not true model batching or a claim of higher OCR accuracy. It is
+currently headless-only: the PDF producer keeps PDFium's shared document lock
+until the stream completes, and structured/searchable export still retains
+its page assets, so `--stream-pages` cannot be combined with non-text renders.
+Interactive review/import and normal indexing are unchanged.
+
 ### CLI — resident OCR batch worker
 
 For a corpus of independent page images, launch one local worker process and

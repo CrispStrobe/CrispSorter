@@ -454,7 +454,7 @@ jobs:
         # (pymupdf), pypdf, pikepdf and python-docx are separate
         # implementations, and they also author the fixtures.
         run: python3 -m pip install --break-system-packages --quiet
-             pymupdf pypdf pikepdf python-docx
+             pymupdf pypdf pikepdf python-docx pillow
 
       - name: Verify CLI results and operation diagnostics remain separate
         if: github.event_name != 'workflow_dispatch' || (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live')
@@ -522,6 +522,25 @@ jobs:
                    and event.get("stage") == "loading_models"]
           assert len(loads) == 1 and len(warm) == 1, (loads, warm, result.stderr[-4000:])
           print("resident OCR: two equivalent outputs, one native model load, one cache hit; failed page isolated")
+          # Real two-frame TIFF through collecting and streaming text paths;
+          # use the same fixture/settings and the already installed model.
+          import tempfile
+          from PIL import Image
+          with tempfile.TemporaryDirectory() as directory:
+              tiff = pathlib.Path(directory) / "two-pages.tiff"
+              with Image.open(fixture) as image:
+                  frame = image.convert("RGB")
+                  frame.save(tiff, save_all=True, append_images=[frame.copy()])
+              command = [sys.argv[1], "ocr", str(tiff), *args, "--offline"]
+              outputs = []
+              for flags in ([], ["--stream-pages"]):
+                  run = subprocess.run(command + flags, capture_output=True, text=True, timeout=600)
+                  assert run.returncode == 0, run.stderr[-4000:]
+                  outputs.append(json.loads(run.stdout)["text"])
+              assert outputs[0] == outputs[1], "streamed recognition changed text"
+              pages = outputs[1].split("\f")
+              assert len(pages) == 2 and all("cobalt" in page.lower() for page in pages), pages
+          print("resident-model OCR: streamed and collected real TIFF page text matches")
           PY
 
       - name: Compile the generated OCR qualification tools against the pinned runtime

@@ -232,6 +232,25 @@ pub fn rasterize_pages(path: &Path, ext: &str) -> Result<PageImages> {
 /// Split a TIFF into one PNG per frame. Every frame must decode; a partially
 /// decoded document is an error rather than an apparently successful import.
 fn tiff_pages(path: &Path) -> Result<PageImages> {
+    let tmp = tempfile::tempdir().context("temp dir for TIFF pages")?;
+    let mut paths = Vec::new();
+    let mut physical_sizes = Vec::new();
+    visit_tiff_frames(path, |idx, _total, image, size| {
+        let out = tmp.path().join(format!("page_{idx}.png"));
+        image.save(&out).with_context(|| format!("saving TIFF page {}", idx + 1))?;
+        paths.push(out);
+        physical_sizes.push(size);
+        Ok(())
+    })?;
+    Ok(PageImages { orientations: vec![1; paths.len()], physical_sizes, paths, _tmp: Some(tmp) })
+}
+
+/// Decode frames in source order using the same validation, pixel conversion
+/// and physical/orientation rules for collectors and bounded streaming.
+fn visit_tiff_frames(
+    path: &Path,
+    mut emit: impl FnMut(usize, Option<usize>, image::DynamicImage, Option<(f64, f64)>) -> Result<()>,
+) -> Result<()> {
     use image::{DynamicImage, GrayImage, RgbImage, RgbaImage};
     use tiff::decoder::{Decoder, DecodingResult};
     use tiff::ColorType;
@@ -239,10 +258,6 @@ fn tiff_pages(path: &Path) -> Result<PageImages> {
     let file = std::fs::File::open(path)
         .with_context(|| format!("opening TIFF {}", path.display()))?;
     let mut dec = Decoder::new(std::io::BufReader::new(file)).context("TIFF decoder")?;
-
-    let tmp = tempfile::tempdir().context("temp dir for TIFF pages")?;
-    let mut paths: Vec<PathBuf> = Vec::new();
-    let mut physical_sizes = Vec::new();
     let mut idx = 0usize;
 
     loop {
@@ -297,10 +312,9 @@ fn tiff_pages(path: &Path) -> Result<PageImages> {
             5 => img.rotate90().fliph(), 6 => img.rotate90(),
             7 => img.rotate90().flipv(), 8 => img.rotate270(), _ => img,
         };
-        let out = tmp.path().join(format!("page_{idx}.png"));
-        img.save(&out).with_context(|| format!("saving TIFF page {}", idx + 1))?;
-        paths.push(out);
-        physical_sizes.push(size);
+        // The TIFF decoder discovers its frame count incrementally; don't
+        // claim a total or open the source again just to find it.
+        emit(idx, None, img, size)?;
         idx += 1;
 
         if dec.more_images() {
@@ -310,8 +324,8 @@ fn tiff_pages(path: &Path) -> Result<PageImages> {
         }
     }
 
-    if paths.is_empty() { anyhow::bail!("TIFF contains no readable pages"); }
-    Ok(PageImages { orientations: vec![1; paths.len()], physical_sizes, paths, _tmp: Some(tmp) })
+    if idx == 0 { anyhow::bail!("TIFF contains no readable pages"); }
+    Ok(())
 }
 
 /// TIFF 0.11 returns packed MSB-first sub-byte grayscale samples, padded at
@@ -386,6 +400,24 @@ fn bind_pdfium() -> Option<pdfium_render::prelude::Pdfium> {
 /// Rasterize a PDF into one PNG per page for OCR.
 #[cfg(feature = "pdf-render")]
 pub fn rasterize_pdf(path: &Path) -> Result<PageImages> {
+    let tmp = tempfile::tempdir().context("temp dir for PDF pages")?;
+    let mut paths = Vec::new();
+    let mut physical_sizes = Vec::new();
+    visit_pdf_frames(path, |idx, _total, image, size| {
+        let out = tmp.path().join(format!("page_{idx}.png"));
+        image.save(&out).with_context(|| format!("saving PDF page {idx}"))?;
+        paths.push(out);
+        physical_sizes.push(size);
+        Ok(())
+    })?;
+    Ok(PageImages { orientations: vec![1; paths.len()], paths, physical_sizes, _tmp: Some(tmp) })
+}
+
+#[cfg(feature = "pdf-render")]
+fn visit_pdf_frames(
+    path: &Path,
+    mut emit: impl FnMut(usize, Option<usize>, image::DynamicImage, Option<(f64, f64)>) -> Result<()>,
+) -> Result<()> {
     use pdfium_render::prelude::*;
 
     let pdfium = pdfium()?;
@@ -397,12 +429,11 @@ pub fn rasterize_pdf(path: &Path) -> Result<PageImages> {
         anyhow::bail!("A PDF import must contain between 1 and 10000 pages");
     }
 
-    let tmp = tempfile::tempdir().context("temp dir for PDF pages")?;
-    let mut paths: Vec<PathBuf> = Vec::new();
-    let mut physical_sizes = Vec::new();
     let path_str = path.to_string_lossy();
 
-    for (i, page) in doc.pages().iter().enumerate() {
+    for i in 0..page_count {
+        let page = doc.pages().get(i as u16)
+            .with_context(|| format!("loading PDF page {}", i + 1))?;
         // Pick an OCR-optimal render DPI per page: profile the page's embedded
         // raster resolution (crispembed) and clamp to the OCR-useful range,
         // falling back to ~200 DPI. Render pixel-width = page width (points)
@@ -424,17 +455,15 @@ pub fn rasterize_pdf(path: &Path) -> Result<PageImages> {
         let rgba = bitmap.as_rgba_bytes();
         let img = image::RgbaImage::from_raw(w, h, rgba)
             .ok_or_else(|| anyhow::anyhow!("PDF page {i}: bad bitmap buffer"))?;
-        let out = tmp.path().join(format!("page_{i}.png"));
-        image::DynamicImage::ImageRgba8(img)
-            .save(&out)
-            .with_context(|| format!("saving PDF page {i}"))?;
-        paths.push(out);
-        physical_sizes.push(Some((f64::from(page.width().value), f64::from(page.height().value))));
+        let size = Some((f64::from(page.width().value), f64::from(page.height().value)));
+        // A bounded stream may wait for its consumer here; release per-page
+        // native handles before waiting. The document and PDFium lock remain
+        // producer-owned until the stream ends.
+        drop(bitmap);
+        drop(page);
+        emit(i, Some(page_count), image::DynamicImage::ImageRgba8(img), size)?;
     }
-    if paths.is_empty() {
-        anyhow::bail!("PDF has no renderable pages: {}", path.display());
-    }
-    Ok(PageImages { orientations: vec![1; paths.len()], paths, physical_sizes, _tmp: Some(tmp) })
+    Ok(())
 }
 
 #[cfg(any(feature = "pdf-render", test))]
@@ -453,6 +482,87 @@ fn pdf_render_width(width_points: f32, height_points: f32, dpi: f32) -> Result<i
 #[cfg(not(feature = "pdf-render"))]
 pub fn rasterize_pdf(_path: &Path) -> Result<PageImages> {
     anyhow::bail!("PDF rasterization requires the `pdf-render` cargo feature")
+}
+
+/// A streamed page owns its temporary PNG until the visitor returns. A
+/// single-page non-TIFF image instead borrows the unchanged source file.
+#[derive(Debug)]
+pub(crate) struct StreamPage {
+    pub index: usize,
+    /// Known PDF count, single image = 1, TIFF = unknown during decoding.
+    pub total: Option<usize>,
+    pub path: PathBuf,
+    pub orientation: u32,
+    pub size_points: Option<(f64, f64)>,
+    _temp: Option<tempfile::NamedTempFile>,
+}
+
+impl StreamPage {
+    fn rendered(index: usize, total: Option<usize>, image: image::DynamicImage, size_points: Option<(f64, f64)>) -> Result<Self> {
+        let temp = tempfile::Builder::new().prefix("ocr_stream_").suffix(".png").tempfile()
+            .context("temporary file for streamed OCR page")?;
+        image.save(temp.path()).with_context(|| format!("saving streamed page {}", index + 1))?;
+        Ok(Self { index, total, path: temp.path().to_owned(), orientation: 1, size_points, _temp: Some(temp) })
+    }
+}
+
+/// A rendezvous channel allows the producer to prepare exactly one page while
+/// the consumer recognizes the current page; no all-book queue can accumulate.
+/// Close the receiver before joining on any callback failure, so an abandoned
+/// consumer never leaves a producer blocked or a temporary page alive.
+fn with_prefetched_pages(
+    produce: impl FnOnce(std::sync::mpsc::SyncSender<StreamPage>) -> Result<()> + Send,
+    mut visit: impl FnMut(&StreamPage) -> Result<()>,
+) -> Result<()> {
+    std::thread::scope(|scope| {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(0);
+        let producer = std::thread::Builder::new().name("ocr-page-source".into())
+            .spawn_scoped(scope, move || produce(sender))
+            .context("start OCR page source")?;
+        let mut consumer_result = Ok(());
+        for page in &receiver {
+            if let Err(error) = visit(&page) {
+                consumer_result = Err(error);
+                break;
+            }
+        }
+        drop(receiver);
+        let producer_result = producer.join().unwrap_or_else(|_| Err(anyhow::anyhow!("OCR page source panicked")));
+        // Prefer the consumer's original error over the producer observing the
+        // now-closed receiver. A late decoder error otherwise fails the run.
+        consumer_result.and(producer_result)
+    })
+}
+
+/// Opt-in headless OCR source. Callbacks run on the calling thread, retain no
+/// image beyond their invocation, and must not enter PDFium (the PDF producer
+/// holds its process-global lock until this stream completes). On any failure
+/// callers must discard partial document output. Interactive review/export
+/// continues to use the collecting APIs because they retain source images.
+pub(crate) fn stream_pages(path: &Path, ext: &str, mut visit: impl FnMut(&StreamPage) -> Result<()>) -> Result<()> {
+    if ext != "pdf" {
+        super::image_input::validate_file(path).context("Validate source image")?;
+    }
+    if !matches!(ext, "pdf" | "tif" | "tiff") {
+        let page = PageImages::single(path);
+        return visit(&StreamPage { index: 0, total: Some(1), path: path.to_owned(),
+            orientation: page.page_orientation(0), size_points: page.page_size_points(0), _temp: None });
+    }
+    with_prefetched_pages(|sender| {
+        let emit = |idx, total, image, size_points| {
+            let page = StreamPage::rendered(idx, total, image, size_points)?;
+            sender.send(page).map_err(|_| anyhow::anyhow!("OCR page stream consumer stopped"))
+        };
+        match ext {
+            "pdf" => {
+                #[cfg(feature = "pdf-render")]
+                { visit_pdf_frames(path, emit) }
+                #[cfg(not(feature = "pdf-render"))]
+                { anyhow::bail!("PDF rasterization requires the `pdf-render` cargo feature") }
+            }
+            _ => visit_tiff_frames(path, emit),
+        }
+    }, visit)
 }
 
 /// Choose an OCR render DPI for a PDF page. With `crispembed`, profile the
@@ -548,6 +658,87 @@ mod tests {
         std::fs::write(&no_unit, bytes).unwrap();
         let pages = rasterize_pages(&no_unit, "tiff").unwrap();
         assert_points(pages.page_size_points(0), (72.0, 36.0));
+    }
+
+    #[test]
+    fn stream_tiff_matches_collected_pixels_geometry_and_source_order() {
+        use tiff::encoder::{colortype, Rational, TiffEncoder};
+        use tiff::tags::{ResolutionUnit, Tag};
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("stream.tiff");
+        {
+            let mut file = std::fs::File::create(&source).unwrap();
+            let mut encoder = TiffEncoder::new(&mut file).unwrap();
+            for (width, height, orientation, intensity) in [(12, 8, 1, 50), (16, 10, 6, 100), (20, 12, 3, 150)] {
+                let mut frame = encoder.new_image::<colortype::Gray8>(width, height).unwrap();
+                frame.resolution(ResolutionUnit::Inch, Rational { n: 300, d: 1 });
+                frame.encoder().write_tag(Tag::Orientation, orientation as u16).unwrap();
+                let mut bytes = vec![intensity; (width * height) as usize];
+                bytes[0] = 255; // orientation-sensitive corner
+                frame.write_data(&bytes).unwrap();
+            }
+        }
+        let collected = rasterize_pages(&source, "tiff").unwrap();
+        let original = std::fs::read(&source).unwrap();
+        let mut previous: Vec<PathBuf> = Vec::new();
+        stream_pages(&source, "tiff", |page| {
+            assert_eq!(page.index, previous.len());
+            assert_eq!(page.total, None);
+            assert_eq!(page.orientation, collected.page_orientation(page.index));
+            assert_eq!(page.size_points, collected.page_size_points(page.index));
+            assert!(previous.iter().all(|path| !path.exists()), "previous frames must already be released");
+            assert_eq!(image::open(&page.path)?.to_luma8(),
+                image::open(&collected.paths()[page.index])?.to_luma8());
+            previous.push(page.path.clone());
+            Ok(())
+        }).unwrap();
+        assert_eq!(previous.len(), 3);
+        assert!(previous.iter().all(|path| !path.exists()));
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+    }
+
+    #[test]
+    fn prefetched_page_bound_and_consumer_failure_cleanup() {
+        use std::{sync::Mutex, time::Duration};
+        let created = Mutex::new(Vec::<PathBuf>::new());
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let error = with_prefetched_pages(|sender| {
+            for i in 0..5 {
+                let image = image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(2, 2, image::Luma([i as u8])));
+                let page = StreamPage::rendered(i, Some(5), image, None)?;
+                created.lock().unwrap().push(page.path.clone());
+                ready_tx.send(i).unwrap();
+                sender.send(page).map_err(|_| anyhow::anyhow!("consumer stopped"))?;
+            }
+            Ok(())
+        }, |page| {
+            assert_eq!(page.index, 0);
+            assert_eq!(ready_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 0);
+            assert_eq!(ready_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+            // The producer prepared next while we held current; it cannot
+            // begin a third until the rendezvous for second is accepted.
+            assert!(ready_rx.try_recv().is_err());
+            assert!(created.lock().unwrap().iter().all(|path| path.exists()));
+            anyhow::bail!("recognition refused page")
+        }).unwrap_err();
+        assert_eq!(error.to_string(), "recognition refused page");
+        let paths = created.lock().unwrap();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().all(|path| !path.exists()), "both current and prefetched rasters are cleaned");
+    }
+
+    #[test]
+    fn single_image_stream_borrows_original_without_removing_it() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.png");
+        image::GrayImage::from_pixel(3, 2, image::Luma([22])).save(&source).unwrap();
+        stream_pages(&source, "png", |page| {
+            assert_eq!(page.path, source);
+            assert_eq!(page.total, Some(1));
+            assert_eq!(page.index, 0);
+            Ok(())
+        }).unwrap();
+        assert!(source.exists());
     }
 
     #[test]
@@ -761,5 +952,61 @@ mod tests {
         }
         let error = rasterize_pages(&path, "tiff").err().expect("unsupported second page must not disappear");
         assert!(error.to_string().contains("page 2"), "{error}");
+        let mut paths = Vec::new();
+        let error = stream_pages(&path, "tiff", |page| {
+            assert_eq!(page.index, 0);
+            paths.push(page.path.clone());
+            Ok(())
+        }).unwrap_err();
+        assert!(error.to_string().contains("page 2"), "{error}");
+        assert_eq!(paths.len(), 1);
+        assert!(paths.iter().all(|page| !page.exists()));
+    }
+
+    /// Real PDFium: construct a minimal two-page PDF with rotated second page
+    /// and compare rendered pixels, physical dimensions and temp ownership.
+    #[cfg(feature = "pdf-render")]
+    #[test]
+    #[ignore = "requires installed or bundled libpdfium"]
+    fn pdf_stream_matches_collected_order_and_geometry() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("pages.pdf");
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 500] /Rotate 90 /Resources << >> >>",
+        ];
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0];
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        for offset in offsets.iter().skip(1) {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len()).as_bytes());
+        std::fs::write(&source, &bytes).unwrap();
+
+        let collected = rasterize_pdf(&source).unwrap();
+        assert_eq!(collected.len(), 2);
+        let mut seen: Vec<PathBuf> = Vec::new();
+        stream_pages(&source, "pdf", |page| {
+            assert_eq!(page.index, seen.len());
+            assert_eq!(page.total, Some(2));
+            assert_eq!(page.orientation, 1);
+            assert_eq!(page.size_points, collected.page_size_points(page.index));
+            assert_eq!(image::open(&page.path)?.to_rgba8(),
+                image::open(&collected.paths()[page.index])?.to_rgba8());
+            assert!(seen.iter().all(|path| !path.exists()));
+            seen.push(page.path.clone());
+            Ok(())
+        }).unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|path| !path.exists()));
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
     }
 }

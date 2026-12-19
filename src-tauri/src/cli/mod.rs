@@ -309,6 +309,10 @@ enum Command {
         #[arg(long = "render", default_value = "text",
               value_parser = ["text", "hocr", "alto", "pdf"])]
         render: String,
+        /// Opt into headless bounded raster prefetch for multi-page PDF/TIFF.
+        /// Plain-text output only; the working set is current + next raster.
+        #[arg(long)]
+        stream_pages: bool,
         /// Write the rendered output to this file instead of stdout. Required
         /// for `--render pdf` (binary). Defaults to a sensible extension.
         #[arg(long, value_name = "FILE")]
@@ -2442,14 +2446,14 @@ fn dispatch_ocr(
         Command::Ocr {
             file, ocr_config, data_dir, engine, language, cpu_pixel_budget, source_type, det_model, rec_model, cleanup, denoise,
             nafnet_model, layout, layout_engine, layout_threshold, drop_headers_footers,
-            punct_model, min_chars, min_confidence, render, out, pdfa, stamp,
+            punct_model, min_chars, min_confidence, render, stream_pages, out, pdfa, stamp,
             sr, sr_model, sr_max_px, sr_engine, restore, restore_model, dewarp,
             restore_engine, restore_task, dewarp_engine,
             vlm_ocr_model, vlm_ocr_engine, truecase_model, lid_model, tess_model_dir,
         } => cmd_ocr(
             format, file, engine, language, cpu_pixel_budget, source_type, det_model, rec_model, cleanup,
             denoise, nafnet_model, layout, layout_engine, layout_threshold, drop_headers_footers,
-            punct_model, min_chars, min_confidence, render, out, pdfa, stamp,
+            punct_model, min_chars, min_confidence, render, stream_pages, out, pdfa, stamp,
             sr, sr_model, sr_max_px, sr_engine, restore, restore_model, dewarp,
             restore_engine, restore_task, dewarp_engine,
             vlm_ocr_model, vlm_ocr_engine, truecase_model, lid_model, tess_model_dir,
@@ -2482,6 +2486,7 @@ fn cmd_ocr(
     min_chars: i32,
     min_confidence: f32,
     render: String,
+    stream_pages: bool,
     out_path: Option<PathBuf>,
     pdfa: bool,
     stamp: Option<String>,
@@ -2508,6 +2513,9 @@ fn cmd_ocr(
     use crate::extractors::ocr_render::OcrOutputFormat;
     use crate::extractors::{OcrCleanupSpec, OcrPipelineConfig, OcrStageSpec};
 
+    if stream_pages && render != "text" {
+        return Err("--stream-pages supports only plain-text OCR; structured renders retain their reviewed page images".into());
+    }
     if batch_response.is_some() && (render != "text" || out_path.is_some() || pdfa || stamp.is_some()) {
         return Err("OCR batch worker accepts only text output, without --out, --pdfa or --stamp".into());
     }
@@ -2613,8 +2621,11 @@ fn cmd_ocr(
 
     // Plain text: the existing whole-file path (multi-page aware, punct applied).
     if fmt == OcrOutputFormat::Text {
-        let doc = crate::extractors::extract_text_from_path_with_opts(&file, options)
-            .map_err(|e| format!("OCR failed: {e:#}"))?;
+        let doc = if stream_pages {
+            crate::extractors::extract_text_from_path_streaming_pages(&file, options)
+        } else {
+            crate::extractors::extract_text_from_path_with_opts(&file, options)
+        }.map_err(|e| format!("OCR failed: {e:#}"))?;
         if let Some(response) = batch_response {
             *response = Some(serde_json::json!({
                 "engine": engine,
