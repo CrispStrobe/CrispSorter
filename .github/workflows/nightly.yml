@@ -1,0 +1,576 @@
+name: CrispSorter Nightly
+
+# Scheduled nightly cloud build — runs at 02:37 UTC every day.
+# Builds the unsigned desktop development packages from main and publishes
+# a "nightly-<sha>" pre-release. Expensive jobs are skipped if this exact
+# commit already has a published nightly.
+on:
+  schedule:
+    # Stagger the build after CrispCloud (02:00 UTC) and CrispOffice (02:17 UTC).
+    - cron: '37 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crispsorter-nightly-main
+  cancel-in-progress: false
+
+env:
+  PYTHONIOENCODING: utf-8
+  CRISPEMBED_REPO: CrispStrobe/CrispEmbed
+  CRISPEMBED_REF: v0.17.21
+  CRISPEMBED_COMMIT: e93b58b89dfcf1919097360812c3e40a42b5fe81
+  CRISPASR_REPO: CrispStrobe/CrispASR
+  CRISPASR_REF: v0.8.32
+  CRISPDOCX_REPO: CrispStrobe/crisp-docx
+  CRISPDOCX_REF: ddf7830d8d92e6b59b10874d144a59f163a256e1
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_MULTIPLEXING: "false"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  check-changes:
+    name: Check for an unpublished source revision
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      has_changes: ${{ steps.check.outputs.has_changes }}
+      tag: ${{ steps.check.outputs.tag }}
+      app_version: ${{ steps.version.outputs.app_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Read version from tauri.conf.json
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Missing or invalid app version in src-tauri/tauri.conf.json"
+            exit 1
+          fi
+          echo "app_version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check for an existing published nightly
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="nightly-$GITHUB_SHA"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$tag\" and .draft == false) | .tag_name")
+          if [[ -n "$published" ]]; then
+            actual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha')
+            if [[ "$actual" != "$GITHUB_SHA" ]]; then
+              echo "::error::Nightly tag $tag points to an unexpected commit"
+              exit 1
+            fi
+            echo 'has_changes=false' >> "$GITHUB_OUTPUT"
+            echo 'A nightly for this source revision is already published; skipping builds.'
+          else
+            echo 'has_changes=true' >> "$GITHUB_OUTPUT"
+            echo 'Source revision has no published nightly; building.'
+          fi
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: check-changes
+    if: needs.check-changes.outputs.has_changes == 'true'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            platform: ubuntu-24.04
+            rust_target: x86_64-unknown-linux-gnu
+            artifact: CrispSorter-nightly-linux-x86_64.deb
+            llama_asset: llama-b8340-bin-ubuntu-vulkan-x64.tar.gz
+            sidecar_name: llama-server-x86_64-unknown-linux-gnu
+            crispembed_lib_asset: crispembed-linux-x86_64.tar.gz
+            crispasr_lib_asset: libcrispasr-linux-x86_64.tar.gz
+            pdfium_asset: pdfium-linux-x64.tgz
+            pdfium_lib_glob: lib/libpdfium.so
+            features: desktop,sidecars,audio-glint,crispasr-vulkan,crispembed-vulkan,ocr-reviewed-pdf,crispembed-license-api,ocr-photo-tools,translate-align,translate-nmt,pdf-render,pdf-zpdf,drive-filen-native,drive-internxt-native
+          - name: macos-arm64
+            platform: macos-15
+            rust_target: aarch64-apple-darwin
+            artifact: CrispSorter-nightly-macos-arm64.zip
+            llama_asset: llama-b8340-bin-macos-arm64.tar.gz
+            sidecar_name: llama-server-aarch64-apple-darwin
+            crispembed_lib_asset: crispembed-macos-arm64.tar.gz
+            crispasr_lib_asset: libcrispasr-macos-arm64.tar.gz
+            pdfium_asset: pdfium-mac-arm64.tgz
+            pdfium_lib_glob: lib/libpdfium.dylib
+            features: desktop,sidecars,audio-glint,crispasr-metal,crispembed-metal,ocr-reviewed-pdf,crispembed-license-api,ocr-photo-tools,translate-align,translate-nmt,pdf-render,pdf-zpdf,drive-filen-native,drive-internxt-native
+          - name: windows-x86_64
+            platform: windows-2025
+            rust_target: x86_64-pc-windows-msvc
+            artifact: CrispSorter-nightly-windows-x86_64.zip
+            llama_asset: llama-b8340-bin-win-vulkan-x64.zip
+            sidecar_name: llama-server-x86_64-pc-windows-msvc.exe
+            crispembed_lib_asset: crispembed-windows-x86_64.zip
+            crispasr_lib_asset: libcrispasr-windows-x86_64-vulkan.tar.gz
+            pdfium_asset: pdfium-win-x64.tgz
+            pdfium_lib_glob: bin/pdfium.dll
+            features: desktop,sidecars,audio-glint,crispasr-vulkan,crispembed-vulkan,ocr-reviewed-pdf,crispembed-license-api,ocr-photo-tools,translate-align,translate-nmt,pdf-render,pdf-zpdf,drive-filen-native,drive-internxt-native
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 180
+    env:
+      CXXFLAGS: ${{ matrix.platform == 'windows-2025' && '-D_USE_MATH_DEFINES' || '' }}
+      APPIMAGE_EXTRACT_AND_RUN: '1'
+      NO_STRIP: 'true'
+    steps:
+      - name: Preserve committed source bytes on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check out sibling CrispEmbed
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CRISPEMBED_REPO }}
+          ref: ${{ env.CRISPEMBED_COMMIT }}
+          path: _sibling/CrispEmbed
+
+      - name: Check out sibling CrispASR
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CRISPASR_REPO }}
+          ref: ${{ env.CRISPASR_REF }}
+          path: _sibling/CrispASR
+
+      - name: Check out sibling crisp-docx
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CRISPDOCX_REPO }}
+          ref: ${{ env.CRISPDOCX_REF }}
+          path: _sibling/crisp-docx
+
+      - name: Rewrite sibling path deps for CI layout
+        shell: bash
+        run: |
+          python -c "
+          import re, pathlib
+          p = pathlib.Path('src-tauri/Cargo.toml')
+          s = p.read_text(encoding='utf-8')
+          s = re.sub(
+              r'path\s*=\s*\"\.\./\.\./CrispEmbed/([\w-]+)\"',
+              r'path = \"../_sibling/CrispEmbed/\1\"',
+              s,
+          )
+          s = re.sub(
+              r'path\s*=\s*\"\.\./\.\./CrispASR/([\w-]+)\"',
+              r'path = \"../_sibling/CrispASR/\1\"',
+              s,
+          )
+          s = re.sub(
+              r'path\s*=\s*\"\.\./\.\./crisp-docx/crates/([\w-]+)\"',
+              r'path = \"../_sibling/crisp-docx/crates/\1\"',
+              s,
+          )
+          p.write_text(s, encoding='utf-8')
+          "
+
+      - name: Download crispasr bundle (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/${{ env.CRISPASR_REPO }}/releases/download/${{ env.CRISPASR_REF }}/${{ matrix.crispasr_lib_asset }}"
+          echo "Downloading $url"
+          curl -fL --retry 8 --retry-all-errors -o crispasr-libs.tar.gz "$url"
+          mkdir -p _sibling/CrispASR/build-flutter-bundle
+          tar -xzf crispasr-libs.tar.gz -C _sibling/CrispASR/build-flutter-bundle --strip-components=1
+
+      - name: Download crispasr bundle (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/${{ env.CRISPASR_REPO }}/releases/download/${{ env.CRISPASR_REF }}/${{ matrix.crispasr_lib_asset }}"
+          Write-Host "Downloading $url"
+          Invoke-WebRequest -Uri $url -OutFile crispasr-libs.tar.gz
+          New-Item -ItemType Directory -Force -Path _sibling/CrispASR/build-flutter-bundle | Out-Null
+          tar -xzf crispasr-libs.tar.gz -C _sibling/CrispASR/build-flutter-bundle --strip-components=1
+
+      - name: Download crispembed bundle (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/${{ env.CRISPEMBED_REPO }}/releases/download/${{ env.CRISPEMBED_REF }}/${{ matrix.crispembed_lib_asset }}"
+          echo "Downloading $url"
+          curl -fL --retry 8 --retry-all-errors -o crispembed-libs.tar.gz "$url"
+          python scripts/verify_crispembed_bundle.py crispembed-libs.tar.gz --asset "${url##*/}" --source _sibling/CrispEmbed
+          mkdir -p _sibling/CrispEmbed/build
+          tar -xzf crispembed-libs.tar.gz -C _sibling/CrispEmbed/build
+
+      - name: Download crispembed bundle (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/${{ env.CRISPEMBED_REPO }}/releases/download/${{ env.CRISPEMBED_REF }}/${{ matrix.crispembed_lib_asset }}"
+          Write-Host "Downloading $url"
+          Invoke-WebRequest -Uri $url -OutFile crispembed-libs.zip
+          python scripts/verify_crispembed_bundle.py crispembed-libs.zip --asset ($url.Split('/')[-1]) --source _sibling/CrispEmbed
+          New-Item -ItemType Directory -Force -Path _sibling/CrispEmbed/build | Out-Null
+          Expand-Archive -Path crispembed-libs.zip -DestinationPath _sibling/CrispEmbed/build -Force
+
+      - name: Download libpdfium (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/bblanchon/pdfium-binaries/releases/latest/download/${{ matrix.pdfium_asset }}"
+          echo "Downloading $url"
+          curl -fsSL --retry 8 --retry-all-errors "$url" -o pdfium.tgz
+          mkdir -p _pdfium src-tauri/bin
+          tar -xzf pdfium.tgz -C _pdfium
+          cp "_pdfium/${{ matrix.pdfium_lib_glob }}" src-tauri/bin/
+
+      - name: Download libpdfium (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/${{ matrix.pdfium_asset }}"
+          Write-Host "Downloading $url"
+          Invoke-WebRequest -Uri $url -OutFile pdfium.tgz
+          New-Item -ItemType Directory -Force -Path _pdfium, src-tauri/bin | Out-Null
+          tar -xzf pdfium.tgz -C _pdfium
+          Copy-Item "_pdfium/${{ matrix.pdfium_lib_glob }}" src-tauri/bin/ -Force
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            protobuf-compiler \
+            libprotobuf-dev \
+            build-essential \
+            curl \
+            wget \
+            file
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install protobuf
+
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install protoc -y
+
+      - name: Configure native Windows Perl for vendored OpenSSL
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/windows-native-perl
+
+      - name: Validate Windows compiler flags through Git Bash
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python -c "import os,shlex; flags=shlex.split(os.environ['CXXFLAGS']); assert '-D_USE_MATH_DEFINES' in flags, flags; print('Native process received the MSVC math macro unchanged')"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ runner.os == 'Windows' && '1.99.1' || 'stable' }}
+          targets: ${{ matrix.rust_target }}
+
+      - name: Rust dependency cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+          cache-on-failure: 'true'
+          shared-key: nightly
+          key: ${{ matrix.rust_target }}
+
+      - name: Refresh Linux ONNX Runtime build state
+        if: runner.os == 'Linux'
+        run: cargo clean -p ort-sys --release
+
+      - name: Refresh macOS ONNX Runtime build state
+        if: runner.os == 'macOS'
+        run: cargo clean -p ort-sys --release --target ${{ matrix.rust_target }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Install cargo-license
+        run: cargo install --locked cargo-license
+
+      - name: Download llama-server sidecar (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p src-tauri/bin
+          url="https://github.com/ggml-org/llama.cpp/releases/download/b8340/${{ matrix.llama_asset }}"
+          echo "Downloading $url"
+          curl -fL --retry 8 --retry-all-errors -o llama.tar.gz "$url"
+          mkdir -p llama-extract
+          tar -xzf llama.tar.gz -C llama-extract
+          srv=$(find llama-extract -type f -name llama-server | head -n1)
+          if [ -z "$srv" ]; then
+            echo '::error::llama-server not found in tarball'
+            exit 1
+          fi
+          cp "$srv" "src-tauri/bin/${{ matrix.sidecar_name }}"
+          chmod +x "src-tauri/bin/${{ matrix.sidecar_name }}"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            find llama-extract -type f -name '*.dylib' -exec cp {} src-tauri/bin/ \;
+          else
+            find llama-extract -type f \( -name '*.so' -o -name '*.so.*' \) -exec cp {} src-tauri/bin/ \;
+          fi
+
+      - name: Download llama-server sidecar (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/bin | Out-Null
+          $url = "https://github.com/ggml-org/llama.cpp/releases/download/b8340/${{ matrix.llama_asset }}"
+          Write-Host "Downloading $url"
+          Invoke-WebRequest -Uri $url -OutFile llama.zip
+          Expand-Archive -Path llama.zip -DestinationPath llama-extract -Force
+          $srv = Get-ChildItem -Path llama-extract -Recurse -Filter llama-server.exe | Select-Object -First 1
+          if (-not $srv) { throw 'llama-server.exe not found in zip' }
+          Copy-Item $srv.FullName "src-tauri/bin/${{ matrix.sidecar_name }}"
+          Get-ChildItem -Path llama-extract -Recurse -Filter *.dll | ForEach-Object {
+            Copy-Item $_.FullName src-tauri/bin/
+          }
+
+      - name: Build frontend
+        run: |
+          npm run build
+
+      - name: Build app (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: npx tauri build --bundles deb --features "${{ matrix.features }}"
+
+      - name: Build app (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: npx tauri build --target aarch64-apple-darwin --bundles app --features "${{ matrix.features }}"
+
+      - name: Build app (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cargo build --release --bin crispsorter -p crispsorter --features "${{ matrix.features }}"
+
+      - name: Package Linux .deb
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          CRISPASR_BUILD_DIR: ${{ github.workspace }}/_sibling/CrispASR/build-flutter-bundle
+          CRISPEMBED_BUILD_DIR: ${{ github.workspace }}/_sibling/CrispEmbed/build
+        run: |
+          set -euo pipefail
+          deb=""
+          for dir in target/release/bundle/deb target/x86_64-unknown-linux-gnu/release/bundle/deb; do
+            if [ -d "$dir" ]; then
+              candidate=$(find "$dir" -name '*.deb' -type f | head -1)
+              if [ -n "$candidate" ]; then deb="$candidate"; break; fi
+            fi
+          done
+          if [ -z "$deb" ]; then
+            echo '::error::No .deb package produced'
+            find target -maxdepth 5 -name 'bundle' -type d 2>/dev/null | head
+            exit 1
+          fi
+          ./scripts/bundle_linux_native_libs.sh "$deb"
+          cp "$deb" "${{ matrix.artifact }}"
+
+      - name: Package macOS .app
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          CRISPASR_BUILD_DIR: ${{ github.workspace }}/_sibling/CrispASR/build-flutter-bundle
+          CRISPEMBED_BUILD_DIR: ${{ github.workspace }}/_sibling/CrispEmbed/build
+          REPACK_DMG: '0'
+        run: |
+          set -euo pipefail
+          app_dir="target/aarch64-apple-darwin/release/bundle/macos"
+          test -d "$app_dir"
+          app=$(find "$app_dir" -maxdepth 1 -name '*.app' -type d | head -1)
+          test -n "$app"
+          ./scripts/bundle_macos_native_libs.sh "$app"
+          codesign --verify --deep --strict "$app" || true
+          ditto -c -k --sequesterRsrc --keepParent "$app" "${{ matrix.artifact }}"
+
+      - name: Package Windows portable zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exeDir = "target/release"
+          if (-not (Test-Path "$exeDir/crispsorter.exe")) { throw "crispsorter.exe not found under $exeDir" }
+          $stage = "portable-stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "$exeDir/crispsorter.exe" $stage/
+          Get-ChildItem -Path $exeDir -Filter "*.dll" -File | Copy-Item -Destination $stage/ -Force -ErrorAction SilentlyContinue
+          foreach ($srcDir in @("_sibling/CrispEmbed/build", "_sibling/CrispASR/build-flutter-bundle")) {
+            if (Test-Path $srcDir) {
+              Get-ChildItem -Path $srcDir -Recurse -Filter "*.dll" -File | Copy-Item -Destination $stage/ -Force -ErrorAction SilentlyContinue
+            }
+          }
+          New-Item -ItemType Directory -Force -Path "$stage/bin", "$stage/resources/bin" | Out-Null
+          Copy-Item -Path "src-tauri/bin/*" -Destination "$stage/bin/" -Force -Recurse
+          Copy-Item -Path "src-tauri/bin/*" -Destination "$stage/resources/bin/" -Force -Recurse
+          if (Test-Path "src-tauri/bin/pdfium.dll") { Copy-Item "src-tauri/bin/pdfium.dll" "$stage/pdfium.dll" -Force }
+          Compress-Archive -Path "$stage/*" -DestinationPath "${{ matrix.artifact }}" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-${{ matrix.name }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
+
+  publish:
+    name: Publish nightly prerelease
+    needs: [check-changes, build]
+    if: needs.check-changes.outputs.has_changes == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-linux-x86_64
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-macos-arm64
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-windows-x86_64
+          path: release-assets
+
+      - name: Validate release assets and create checksums
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          files=(CrispSorter-nightly-linux-x86_64.deb
+                 CrispSorter-nightly-macos-arm64.zip
+                 CrispSorter-nightly-windows-x86_64.zip)
+          for file in "${files[@]}"; do
+            test -s "$file"
+          done
+          sha256sum "${files[@]}" > SHA256SUMS
+
+      - name: Create or resume draft, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check-changes.outputs.tag }}
+          APP_VERSION: ${{ needs.check-changes.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" == "nightly-$GITHUB_SHA" ]]
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")
+          if [[ -z "$actual" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" >/dev/null
+          elif [[ "$actual" != "$GITHUB_SHA" ]]; then
+            echo "::error::Nightly tag $TAG points to an unexpected commit"
+            exit 1
+          fi
+
+          state=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | if .draft then \"draft\" else \"published\" end")
+          if [[ "$state" == published ]]; then
+            echo 'This commit already has a published nightly.'
+            exit 0
+          fi
+          if [[ -z "$state" ]]; then
+            cat > nightly-notes.md <<EOF
+          Automated development build of [\`$GITHUB_SHA\`](https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA) from \`main\`.
+
+          App version: \`$APP_VERSION\`. Includes Linux x86_64 \`.deb\`, macOS arm64 app \`.zip\`, Windows x86_64 portable \`.zip\`, and \`SHA256SUMS\`.
+
+          These are unsigned development packages, not a production, notarized or App Store release.
+          EOF
+            gh release create "$TAG" --verify-tag --draft --prerelease --latest=false \
+              --title "CrispSorter Nightly ($(date -u +%F), ${GITHUB_SHA:0:8})" \
+              --notes-file nightly-notes.md
+          elif [[ "$state" != draft ]]; then
+            echo '::error::Unexpected nightly release state'
+            exit 1
+          fi
+          gh release upload "$TAG" --clobber \
+            release-assets/CrispSorter-nightly-linux-x86_64.deb \
+            release-assets/CrispSorter-nightly-macos-arm64.zip \
+            release-assets/CrispSorter-nightly-windows-x86_64.zip \
+            release-assets/SHA256SUMS
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+
+  prune:
+    name: Keep the five newest published nightlies
+    needs: [check-changes, publish]
+    # Retry cleanup even if today's revision already has a published nightly.
+    # Never prune when the changed revision failed to build or publish.
+    if: >-
+      always() && !cancelled() && needs.check-changes.result == 'success' &&
+      (needs.publish.result == 'success' || needs.check-changes.outputs.has_changes == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Delete obsolete nightly prereleases and their tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          obsolete=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -sr '[.[][] | select(.draft == false and .prerelease == true and
+              .published_at != null and (.tag_name | test("^nightly-[0-9a-f]{40}$")) and
+              ((.name // "") | startswith("CrispSorter Nightly (")))] |
+              sort_by([.published_at, .id]) | reverse | .[5:][] | .tag_name')
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            actual=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
+              --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
+            if [[ "$actual" == "${tag#nightly-}" ]]; then
+              gh release delete "$tag" --cleanup-tag --yes
+            elif [[ -z "$actual" ]]; then
+              gh release delete "$tag" --yes
+            else
+              echo "::warning::Skipping unexpectedly repointed nightly tag $tag"
+            fi
+          done <<< "$obsolete"
