@@ -5,7 +5,9 @@
 //! split via the pure-Rust `tiff` crate (each frame → a temp PNG). Single-page
 //! image formats return the original path unchanged (zero-copy). The optional
 //! `pdf-render` feature rasterizes PDFs with PDFium and retains each page's
-//! physical dimensions. Invalid or unsupported frames fail the entire import.
+//! physical dimensions. The in-memory RGB stream hands these same normalized
+//! TIFF/PDF frames directly to the document worker without encoding a PNG.
+//! Invalid or unsupported frames fail the entire import.
 //!
 //! `image` decodes only the first TIFF frame, so multi-frame handling uses the
 //! `tiff` decoder directly and re-encodes each frame to PNG via `image`.
@@ -235,7 +237,7 @@ fn tiff_pages(path: &Path) -> Result<PageImages> {
     let tmp = tempfile::tempdir().context("temp dir for TIFF pages")?;
     let mut paths = Vec::new();
     let mut physical_sizes = Vec::new();
-    visit_tiff_frames(path, |idx, _total, image, size| {
+    visit_tiff_frames(path, FrameLimits::Standard, |idx, _total, image, size| {
         let out = tmp.path().join(format!("page_{idx}.png"));
         image.save(&out).with_context(|| format!("saving TIFF page {}", idx + 1))?;
         paths.push(out);
@@ -245,10 +247,33 @@ fn tiff_pages(path: &Path) -> Result<PageImages> {
     Ok(PageImages { orientations: vec![1; paths.len()], physical_sizes, paths, _tmp: Some(tmp) })
 }
 
+#[derive(Clone, Copy)]
+enum FrameLimits {
+    Standard,
+    Rgb,
+}
+
+impl FrameLimits {
+    fn check(self, width: u32, height: u32) -> Result<()> {
+        let pixels = u64::from(width) * u64::from(height);
+        match self {
+            Self::Standard => anyhow::ensure!(pixels > 0 && pixels <= 100_000_000,
+                "Invalid raster dimensions or page exceeds the 100 megapixel limit"),
+            // Match Paddle's single-image path. Dimensions are checked before
+            // allocating raster data, then again against PDFium's actual size.
+            Self::Rgb => anyhow::ensure!((2..=32768).contains(&width)
+                && (2..=32768).contains(&height) && pixels <= 64_000_000,
+                "Invalid or oversized RGB page ({width} × {height}, maximum 64 megapixels and 32768 per side)"),
+        }
+        Ok(())
+    }
+}
+
 /// Decode frames in source order using the same validation, pixel conversion
 /// and physical/orientation rules for collectors and bounded streaming.
 fn visit_tiff_frames(
     path: &Path,
+    limits: FrameLimits,
     mut emit: impl FnMut(usize, Option<usize>, image::DynamicImage, Option<(f64, f64)>) -> Result<()>,
 ) -> Result<()> {
     use image::{DynamicImage, GrayImage, RgbImage, RgbaImage};
@@ -262,9 +287,7 @@ fn visit_tiff_frames(
 
     loop {
         let (w, h) = dec.dimensions().context("TIFF dimensions")?;
-        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 100_000_000 {
-            anyhow::bail!("TIFF page {} exceeds the 100 megapixel limit", idx + 1);
-        }
+        limits.check(w, h).with_context(|| format!("TIFF page {}", idx + 1))?;
         if idx >= 10_000 { anyhow::bail!("TIFF exceeds the 10000 page limit"); }
         let fill_order = dec.find_tag_unsigned::<u16>(tiff::tags::Tag::FillOrder)
             .context("TIFF FillOrder tag")?.unwrap_or(1);
@@ -403,7 +426,7 @@ pub fn rasterize_pdf(path: &Path) -> Result<PageImages> {
     let tmp = tempfile::tempdir().context("temp dir for PDF pages")?;
     let mut paths = Vec::new();
     let mut physical_sizes = Vec::new();
-    visit_pdf_frames(path, |idx, _total, image, size| {
+    visit_pdf_frames(path, FrameLimits::Standard, |idx, _total, image, size| {
         let out = tmp.path().join(format!("page_{idx}.png"));
         image.save(&out).with_context(|| format!("saving PDF page {idx}"))?;
         paths.push(out);
@@ -416,6 +439,7 @@ pub fn rasterize_pdf(path: &Path) -> Result<PageImages> {
 #[cfg(feature = "pdf-render")]
 fn visit_pdf_frames(
     path: &Path,
+    limits: FrameLimits,
     mut emit: impl FnMut(usize, Option<usize>, image::DynamicImage, Option<(f64, f64)>) -> Result<()>,
 ) -> Result<()> {
     use pdfium_render::prelude::*;
@@ -440,17 +464,15 @@ fn visit_pdf_frames(
         // × DPI / 72. This avoids upsampling a low-res scan into a huge image
         // and avoids losing detail on a high-res one (vs the old fixed 1654 px).
         let dpi = ocr_render_dpi(&path_str, i as i32);
-        let target_w = pdf_render_width(page.width().value, page.height().value, dpi)
+        let target_w = pdf_render_width(page.width().value, page.height().value, dpi, limits)
             .with_context(|| format!("PDF page {}", i + 1))?;
         let cfg = PdfRenderConfig::new().set_target_width(target_w);
         let bitmap = page
             .render_with_config(&cfg)
             .with_context(|| format!("rendering PDF page {i}"))?;
         let (w, h) = (bitmap.width(), bitmap.height());
-        if w <= 0 || h <= 0 || w as u64 * h as u64 > 100_000_000 {
-            anyhow::bail!("PDF page {} rendered invalid or excessive dimensions: {w} × {h}", i + 1);
-        }
-        let (w, h) = (w as u32, h as u32);
+        let (w, h) = (w.max(0) as u32, h.max(0) as u32);
+        limits.check(w, h).with_context(|| format!("PDF page {}", i + 1))?;
         // RGBA bytes are version-independent of pdfium-render's `image` dep.
         let rgba = bitmap.as_rgba_bytes();
         let img = image::RgbaImage::from_raw(w, h, rgba)
@@ -467,15 +489,13 @@ fn visit_pdf_frames(
 }
 
 #[cfg(any(feature = "pdf-render", test))]
-fn pdf_render_width(width_points: f32, height_points: f32, dpi: f32) -> Result<i32> {
+fn pdf_render_width(width_points: f32, height_points: f32, dpi: f32, limits: FrameLimits) -> Result<i32> {
     if ![width_points, height_points, dpi].iter().all(|v| v.is_finite() && *v > 0.0) {
         anyhow::bail!("invalid PDF page dimensions or rendering resolution");
     }
     let target_width = ((f64::from(width_points) * f64::from(dpi) / 72.0).round() as i32).clamp(800, 6000);
     let target_height = (f64::from(height_points) * f64::from(target_width) / f64::from(width_points)).ceil();
-    if !target_height.is_finite() || target_height < 1.0 || f64::from(target_width) * target_height > 100_000_000.0 {
-        anyhow::bail!("PDF page would exceed the 100 megapixel limit at the selected rendering resolution");
-    }
+    limits.check(target_width as u32, target_height as u32)?;
     Ok(target_width)
 }
 
@@ -510,9 +530,9 @@ impl StreamPage {
 /// the consumer recognizes the current page; no all-book queue can accumulate.
 /// Close the receiver before joining on any callback failure, so an abandoned
 /// consumer never leaves a producer blocked or a temporary page alive.
-fn with_prefetched_pages(
-    produce: impl FnOnce(std::sync::mpsc::SyncSender<StreamPage>) -> Result<()> + Send,
-    mut visit: impl FnMut(&StreamPage) -> Result<()>,
+fn with_prefetched_pages<T: Send>(
+    produce: impl FnOnce(std::sync::mpsc::SyncSender<T>) -> Result<()> + Send,
+    mut visit: impl FnMut(T) -> Result<()>,
 ) -> Result<()> {
     std::thread::scope(|scope| {
         let (sender, receiver) = std::sync::mpsc::sync_channel(0);
@@ -521,7 +541,7 @@ fn with_prefetched_pages(
             .context("start OCR page source")?;
         let mut consumer_result = Ok(());
         for page in &receiver {
-            if let Err(error) = visit(&page) {
+            if let Err(error) = visit(page) {
                 consumer_result = Err(error);
                 break;
             }
@@ -549,20 +569,47 @@ pub(crate) fn stream_pages(path: &Path, ext: &str, mut visit: impl FnMut(&Stream
             orientation: page.page_orientation(0), size_points: page.page_size_points(0), _temp: None });
     }
     with_prefetched_pages(|sender| {
-        let emit = |idx, total, image, size_points| {
+        visit_document_frames(path, ext, FrameLimits::Standard, |idx, total, image, size_points| {
             let page = StreamPage::rendered(idx, total, image, size_points)?;
             sender.send(page).map_err(|_| anyhow::anyhow!("OCR page stream consumer stopped"))
-        };
-        match ext {
-            "pdf" => {
-                #[cfg(feature = "pdf-render")]
-                { visit_pdf_frames(path, emit) }
-                #[cfg(not(feature = "pdf-render"))]
-                { anyhow::bail!("PDF rasterization requires the `pdf-render` cargo feature") }
-            }
-            _ => visit_tiff_frames(path, emit),
-        }
-    }, visit)
+        })
+    }, |page| visit(&page))
+}
+
+/// Stream upright PDF/TIFF pages to an in-process recognizer without a PNG
+/// round trip. The consumer owns the current image. Finish processing it in
+/// the callback to keep the live set to current + next. The PDFium lock is
+/// held by the producer, so callbacks must not re-enter PDFium.
+pub(crate) fn stream_rgb_pages(
+    path: &Path,
+    ext: &str,
+    mut visit: impl FnMut(usize, Option<usize>, image::RgbImage, Option<(f64, f64)>) -> Result<()>,
+) -> Result<()> {
+    if matches!(ext, "tif" | "tiff") {
+        super::image_input::validate_file(path).context("Validate source image")?;
+    }
+    with_prefetched_pages(|sender| {
+        visit_document_frames(path, ext, FrameLimits::Rgb, |idx, total, image, size| {
+            sender.send((idx, total, image.into_rgb8(), size))
+                .map_err(|_| anyhow::anyhow!("OCR page stream consumer stopped"))
+        })
+    }, |(idx, total, rgb, size)| visit(idx, total, rgb, size))
+}
+
+fn visit_document_frames(
+    path: &Path,
+    ext: &str,
+    limits: FrameLimits,
+    emit: impl FnMut(usize, Option<usize>, image::DynamicImage, Option<(f64, f64)>) -> Result<()>,
+) -> Result<()> {
+    match ext {
+        #[cfg(feature = "pdf-render")]
+        "pdf" => visit_pdf_frames(path, limits, emit),
+        #[cfg(not(feature = "pdf-render"))]
+        "pdf" => anyhow::bail!("PDF rasterization requires the `pdf-render` cargo feature"),
+        "tif" | "tiff" => visit_tiff_frames(path, limits, emit),
+        _ => anyhow::bail!("Expected a TIFF or PDF document"),
+    }
 }
 
 /// Choose an OCR render DPI for a PDF page. With `crispembed`, profile the
@@ -694,7 +741,68 @@ mod tests {
         }).unwrap();
         assert_eq!(previous.len(), 3);
         assert!(previous.iter().all(|path| !path.exists()));
+        let mut next = 0;
+        stream_rgb_pages(&source, "tiff", |index, total, rgb, size| {
+            assert_eq!(index, next);
+            assert_eq!(total, None);
+            assert_eq!(size, collected.page_size_points(index));
+            assert_eq!(rgb, image::open(&collected.paths()[index])?.into_rgb8());
+            next += 1;
+            Ok(())
+        }).unwrap();
+        assert_eq!(next, collected.len());
         assert_eq!(std::fs::read(&source).unwrap(), original);
+    }
+
+    #[test]
+    fn rgb_stream_cancels_at_current_page_and_reopens_in_order() {
+        use tiff::encoder::{colortype, TiffEncoder};
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("colors.tif");
+        let colors = [[255, 0, 0], [25, 45, 80], [0, 0, 255]];
+        {
+            let mut encoder = TiffEncoder::new(std::fs::File::create(&source).unwrap()).unwrap();
+            for color in colors {
+                encoder.write_image::<colortype::RGB8>(4, 3, &color.repeat(12)).unwrap();
+            }
+        }
+        let mut seen = Vec::new();
+        let error = stream_rgb_pages(&source, "tif", |index, _, rgb, _| {
+            seen.push((index, rgb.get_pixel(0, 0).0));
+            anyhow::bail!("cancelled by recognizer")
+        }).unwrap_err();
+        assert_eq!(error.to_string(), "cancelled by recognizer");
+        assert_eq!(seen, vec![(0, colors[0])]);
+        seen.clear();
+        stream_rgb_pages(&source, "tif", |index, _, rgb, _| {
+            seen.push((index, rgb.get_pixel(0, 0).0));
+            Ok(())
+        }).unwrap();
+        assert_eq!(seen, colors.into_iter().enumerate().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn rgb_limits_apply_before_the_consumer_without_changing_normal_import() {
+        use tiff::encoder::{colortype, TiffEncoder};
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("wide.tif");
+        {
+            let mut encoder = TiffEncoder::new(std::fs::File::create(&source).unwrap()).unwrap();
+            encoder.write_image::<colortype::Gray8>(32769, 2, &vec![0; 32769 * 2]).unwrap();
+        }
+        assert_eq!(rasterize_pages(&source, "tif").unwrap().len(), 1);
+        let error = stream_rgb_pages(&source, "tif", |_, _, _, _| panic!("oversized frame")).unwrap_err();
+        assert!(format!("{error:#}").contains("32768"));
+        assert!(FrameLimits::Rgb.check(8000, 8000).is_ok());
+        assert!(FrameLimits::Rgb.check(8000, 8001).is_err());
+        assert!(FrameLimits::Rgb.check(32768, 2).is_ok());
+        assert!(FrameLimits::Rgb.check(2, 1).is_err());
+        // Both pass the existing 100 MP collector policy. Only the RGB path
+        // rejects them before asking PDFium to render an unusable bitmap.
+        for (width, height) in [(612., 12600.), (1728., 5040.)] {
+            assert!(pdf_render_width(width, height, 200., FrameLimits::Standard).is_ok());
+            assert!(pdf_render_width(width, height, 200., FrameLimits::Rgb).is_err());
+        }
     }
 
     #[test]
@@ -853,11 +961,11 @@ mod tests {
 
     #[test]
     fn pdf_raster_limits_are_checked_before_native_rendering() {
-        assert_eq!(pdf_render_width(612.0, 792.0, 200.0).unwrap(), 1700);
-        assert!(pdf_render_width(0.0, 792.0, 200.0).is_err());
-        assert!(pdf_render_width(f32::NAN, 792.0, 200.0).is_err());
-        assert!(pdf_render_width(612.0, f32::INFINITY, 200.0).is_err());
-        assert!(pdf_render_width(1.0, 1_000_000.0, 200.0).is_err());
+        assert_eq!(pdf_render_width(612.0, 792.0, 200.0, FrameLimits::Standard).unwrap(), 1700);
+        assert!(pdf_render_width(0.0, 792.0, 200.0, FrameLimits::Standard).is_err());
+        assert!(pdf_render_width(f32::NAN, 792.0, 200.0, FrameLimits::Standard).is_err());
+        assert!(pdf_render_width(612.0, f32::INFINITY, 200.0, FrameLimits::Standard).is_err());
+        assert!(pdf_render_width(1.0, 1_000_000.0, 200.0, FrameLimits::Standard).is_err());
     }
 
     #[test]
@@ -961,6 +1069,13 @@ mod tests {
         assert!(error.to_string().contains("page 2"), "{error}");
         assert_eq!(paths.len(), 1);
         assert!(paths.iter().all(|page| !page.exists()));
+        let mut received = Vec::new();
+        let error = stream_rgb_pages(&path, "tiff", |index, _, _, _| {
+            received.push(index);
+            Ok(())
+        }).unwrap_err();
+        assert_eq!(received, vec![0]);
+        assert!(error.to_string().contains("page 2"), "{error}");
     }
 
     /// Real PDFium: construct a minimal two-page PDF with rotated second page
@@ -1007,6 +1122,22 @@ mod tests {
         }).unwrap();
         assert_eq!(seen.len(), 2);
         assert!(seen.iter().all(|path| !path.exists()));
+        let cancelled = stream_rgb_pages(&source, "pdf", |index, _, _, _| {
+            assert_eq!(index, 0);
+            anyhow::bail!("cancelled at first PDF page")
+        }).unwrap_err();
+        assert_eq!(cancelled.to_string(), "cancelled at first PDF page");
+        // A cancelled producer must release PDFium before the next request.
+        let mut next = 0;
+        stream_rgb_pages(&source, "pdf", |index, total, rgb, size| {
+            assert_eq!(index, next);
+            assert_eq!(total, Some(2));
+            assert_eq!(size, collected.page_size_points(index));
+            assert_eq!(rgb, image::open(&collected.paths()[index])?.into_rgb8());
+            next += 1;
+            Ok(())
+        }).unwrap();
+        assert_eq!(next, 2);
         assert_eq!(std::fs::read(&source).unwrap(), bytes);
     }
 }

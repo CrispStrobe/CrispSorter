@@ -24,6 +24,7 @@ import threading
 import time
 from pathlib import Path
 
+import paddle_resident
 import runner
 
 SCHEMA = "crispsorter-ocr-resident-v1"
@@ -239,9 +240,14 @@ class Worker:
         self.proc.wait(timeout=10)
 
 
-def qualify(row, page, scorer, max_cer, min_recall):
+def qualify(row, page, scorer, max_cer, min_recall, *, session=None):
+    paddle = session is not None and session["engine"]["id"] == paddle_resident.ENGINE
     if not row.get("ok"):
+        if paddle and row.get("truncated") is True and row.get("finish_reason") == "length":
+            return {"status": "truncated", "metrics": None, "quality_pass": False}
         return {"status": "worker_error", "metrics": None, "quality_pass": False}
+    if paddle:
+        paddle_resident.validate(row, page, session["engine"], session["device"])
     gt = page["ground_truth"]
     metrics = scorer.score(row["text"], gt) if gt is not None else None
     if row.get("truncated") is True or row.get("finish_reason") == "length":
@@ -306,6 +312,8 @@ def retry_manifest(args):
     session = json.loads((session_dir / "session.json").read_text(encoding="utf-8"))
     if session.get("schema") != SCHEMA or session.get("manifest_sha256") != manifest_identity(pages):
         raise ValueError("retry requires the original, identical manifest")
+    if session["engine"]["id"] == paddle_resident.ENGINE:
+        paddle_resident.check_session(session)
     pages = select_shard(pages, session["shard"])
     if session["page_ids"] != [p["id"] for p in pages]:
         raise ValueError("prior session's page IDs do not match its shard")
@@ -329,7 +337,7 @@ def retry_manifest(args):
             row = r.get("response") or {}
             if r.get("image_sha256") != p["sha256"] or r.get("ground_truth_sha256") != p["ground_truth_sha256"] or row.get("id") != pid:
                 raise ValueError("previous receipt does not match the pinned page")
-            result = qualify(row, p, scorer, session["max_cer"], session["min_recall"])
+            result = qualify(row, p, scorer, session["max_cer"], session["min_recall"], session=session)
             # Unannotated nonempty pages may be resumed as usable OCR output,
             # but are never promoted to gold-passed benchmark pages.
             if result["quality_pass"] or result["status"] == "unverified_nonempty":
@@ -358,6 +366,14 @@ def combine_shards(args):
             raise ValueError("session/summary identity mismatch")
         if summary["expected_pages"] != len(session["page_ids"]):
             raise ValueError("session/summary page count mismatch")
+        if session["engine"]["id"] == paddle_resident.ENGINE:
+            paddle_resident.check_session(session)
+            if summary.get("profile_sha256") != session["engine"]["profile_sha256"]:
+                raise ValueError("session/summary Paddle profile mismatch")
+            if session["device"] == "gpu" and (
+                    summary.get("gpu_placement_policy") != paddle_resident.GPU_POLICY
+                    or summary.get("shared_gpu_projection_pages") != summary.get("worker_successes")):
+                raise ValueError("unverified Paddle GPU shard placement")
         sessions.append((session, summary))
     first = sessions[0][0]
     _, total = runner.parse_shard(first["shard"])
@@ -368,6 +384,10 @@ def combine_shards(args):
         page_ids = set(s["page_ids"])
         if n != total or rank in ranks or ids & page_ids or len(page_ids) != len(s["page_ids"]) or any(s[k] != first[k] for k in common):
             raise ValueError("shards must be disjoint, distinct and identically configured")
+        if first["engine"]["id"] == paddle_resident.ENGINE and any(
+                s["environment"].get(k) != first["environment"].get(k)
+                for k in set(s["environment"]) | set(first["environment"]) if k != "CUDA_VISIBLE_DEVICES"):
+            raise ValueError("Paddle shard runtime controls differ")
         if any(int(runner.sha256_bytes(pid.encode()), 16) % total != rank for pid in page_ids):
             raise ValueError("shard assignment mismatch")
         ranks.add(rank)
@@ -398,6 +418,12 @@ def combine_shards(args):
                   estimated_gpu_compute_cost_per_1000_quality_pages=1000 * cost / quality if cost is not None and quality else None,
                   aborted_shards=sum(r["aborted"] is not None for r in summaries),
                   gpu_process_memory_observed_all=all(r["gpu_process_memory_observed"] for r in summaries) if first["device"] == "gpu" else None)
+    if first["engine"]["id"] == paddle_resident.ENGINE:
+        result.update(quality_scope="text_only", structure_scored=False,
+                      profile_sha256=first["engine"]["profile_sha256"],
+                      shared_gpu_projection_pages=sum(r["shared_gpu_projection_pages"] for r in summaries))
+        if first["device"] == "gpu":
+            result["gpu_placement_policy"] = paddle_resident.GPU_POLICY
     print(json_line(result), end="")
 
 
@@ -406,40 +432,51 @@ def run(args):
     pages = select_shard(all_pages, args.shard)
     if not pages:
         raise ValueError("empty shard")
-    engine = next((e for e in runner.load_engines(args.engines_json) if e["id"] == args.engine), None)
-    if engine is None or args.device not in engine["devices"]:
-        raise ValueError("unknown engine configuration or unsupported device")
+    paddle = args.engine == paddle_resident.ENGINE
+    if paddle:
+        engine, model_file_receipts, profile_path = paddle_resident.prepare(args)
+    else:
+        if args.paddle_profile:
+            raise ValueError("--paddle-profile requires --engine paddleocr-vl-1.8")
+        engine = next((e for e in runner.load_engines(args.engines_json) if e["id"] == args.engine), None)
+        if engine is None or args.device not in engine["devices"]:
+            raise ValueError("unknown engine configuration or unsupported device")
+        model_file_receipts = []
     if engine.get("license_gated") and not args.accept_license:
         raise ValueError("this configuration requires explicit --accept-license (check model terms)")
     engine = {**engine, "args": [*engine.get("args", []), *args.ocr_arg]}
     if any(flag.split("=", 1)[0] == "--data-dir" for flag in engine["args"]):
         raise ValueError("benchmark isolates its own --data-dir; do not override it")
-    model_file_receipts = []
     for path in sorted(map(Path, args.model_file), key=lambda p: p.name):
         model_file_receipts.append(dict(name=path.name, bytes=path.stat().st_size, sha256=runner.sha256_file(path)))
-    if len({r["name"] for r in model_file_receipts}) != len(model_file_receipts):
+    if not paddle and len({r["name"] for r in model_file_receipts}) != len(model_file_receipts):
         raise ValueError("model receipt file names must be distinct")
     binary = Path(args.binary).resolve()
     if not binary.is_file():
         raise ValueError("binary must identify a local executable file")
     env = os.environ.copy()
+    if paddle:
+        env.pop(paddle_resident.RECTIFY_GATE, None)
     env.update(engine.get("env", {}))
     if args.model_cache:
         env["CRISPEMBED_CACHE_DIR"] = str(Path(args.model_cache).resolve())
     env["CRISPSORTER_ACCEPT_INTENDED_PURPOSE"] = "1"
     # Force offline unless deliberately using the download-inclusive experimental arm.
     argv = [str(binary), "ocr-batch-worker", "--yes" if args.allow_download else "--offline"]
+    if paddle:
+        argv.extend(["--paddle-profile", profile_path])
     if args.accept_license:
         argv.append("--accept-license")
     scorer = runner.Scorer()
     outdir = Path(args.output).resolve()
     outdir.mkdir(parents=True, exist_ok=False)
     profile = outdir / "profile"
-    profile.mkdir()
+    if not paddle:
+        profile.mkdir()
     identity = dict(schema=SCHEMA, manifest_sha256=manifest_identity(all_pages), shard=args.shard,
                     page_ids=[p["id"] for p in pages], manifest_page_count=len(all_pages), binary_sha256=runner.sha256_file(binary),
                     build_info=runner.find_build_info(binary), engine=engine, device=args.device,
-                    model_file_receipts=model_file_receipts, profile_mode="isolated-empty-at-start",
+                    model_file_receipts=model_file_receipts, profile_mode="explicit-pinned-paddle" if paddle else "isolated-empty-at-start",
                     environment={k: env[k] for k in ("CUDA_VISIBLE_DEVICES", "OMP_NUM_THREADS", "GGML_NUM_THREADS",
                                                        "CRISPEMBED_QWEN2VL_NO_REPEAT_NGRAM", "CRISPEMBED_MAX_PIXELS",
                                                        "CRISPEMBED_VLM_RELEASE_COMPUTE") if k in env},
@@ -448,6 +485,9 @@ def run(args):
                     warmup=args.warmup, request_timeout_s=args.request_timeout,
                     allow_download=args.allow_download, accept_license=args.accept_license,
                     gpu_hourly_cost=args.gpu_hourly_cost)
+    if paddle:
+        identity["environment"].update(engine["env"])
+        identity["environment"].update({k: env[k] for k in paddle_resident.ENV_CONTROLS if k in env})
     write_json(outdir / "session.json", identity)
     seen = {}  # page IDs -> receipt offsets, not full text retained in RAM
     successes = 0
@@ -465,8 +505,18 @@ def run(args):
                 if left <= 0:
                     raise TimeoutError("session time budget exceeded")
                 try:
-                    row, elapsed = worker.request(dict(id=rid, path=p["path"], args=worker_args(engine, p["tags"]) + ["--data-dir", str(profile)]),
+                    flags = worker_args(engine, p["tags"])
+                    if not paddle:
+                        flags.extend(["--data-dir", str(profile)])
+                    row, elapsed = worker.request(dict(id=rid, path=p["path"], args=flags),
                                                   min(left, args.request_timeout or engine["timeout_s"][args.device]))
+                    if paddle and row["ok"]:
+                        try:
+                            paddle_resident.validate(row, p, engine, args.device)
+                        except ValueError as exc:
+                            # Preserve the original document, but never let a bad
+                            # success count as a valid warm-up, retry or route.
+                            row = dict(row, ok=False, native_ok=True, error=str(exc))
                 except (TimeoutError, ProtocolError) as e:
                     # No reload and no substitution: this is a single-process performance run.
                     row, elapsed = dict(id=rid, ok=False, error=str(e)), None
@@ -501,7 +551,7 @@ def run(args):
             worker_end = (worker.exit_monotonic if worker else time.monotonic()) - start
     # Scoring only after the resident worker exits so CER CPU cost cannot throttle OCR.
     statuses = collections.Counter()
-    kval, confirmed = 0, 0
+    kval, confirmed, projection_pages = 0, 0, 0
     elapsed_ms = []
     request_wall_s = []
     stage_ms = collections.defaultdict(list)
@@ -512,7 +562,7 @@ def run(args):
             if offset is not None:
                 receipts.seek(offset)
                 rec = json.loads(receipts.readline())
-            q = qualify(rec["response"], p, scorer, args.max_cer, args.min_recall) if rec else dict(status="not_attempted", metrics=None, quality_pass=False)
+            q = qualify(rec["response"], p, scorer, args.max_cer, args.min_recall, session=identity) if rec else dict(status="not_attempted", metrics=None, quality_pass=False)
             statuses[q["status"]] += 1
             kval += q["quality_pass"]
             confirmed += q["quality_pass"] and q.get("reported_complete", False)
@@ -520,6 +570,16 @@ def run(args):
                 if rec["request_wall_s"] is not None:
                     request_wall_s.append(rec["request_wall_s"])
                 row = rec["response"]
+                if paddle and row["ok"]:
+                    document = row["document"]
+                    projection_pages += document["gpu_projection_steps"] > 0
+                    q.update(structure_sha256=runner.sha256_bytes(json_line(document).encode()),
+                             shared_steps=document["shared_steps"], gpu_projection_steps=document["gpu_projection_steps"],
+                             backend=document["backend"], structure_scored=False)
+                    if "placement" in document:
+                        q.update(device_description=document["device_description"], placement=document["placement"])
+                    if engine.get("rectify"):
+                        q.update(crop_method=document["crop_method"], page_correction=document["page_correction"])
                 v = row.get("elapsed_ms")
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0:
                     elapsed_ms.append(v)
@@ -551,6 +611,11 @@ def run(args):
                    estimated_gpu_compute_cost=(args.gpu_hourly_cost * worker_end / 3600 if args.gpu_hourly_cost is not None else None),
                    estimated_gpu_compute_cost_per_1000_quality_pages=(1000 * args.gpu_hourly_cost * worker_end / 3600 / kval if args.gpu_hourly_cost is not None and kval else None),
                    scoring_and_report_s=time.monotonic() - start - worker_end)
+    if paddle:
+        summary.update(quality_scope="text_only", structure_scored=False,
+                       profile_sha256=engine["profile_sha256"], shared_gpu_projection_pages=projection_pages)
+        if args.device == "gpu":
+            summary["gpu_placement_policy"] = paddle_resident.GPU_POLICY
     write_json(outdir / "summary.json", summary)
     print(json_line(summary), end="")
     runtime_pass = aborted is None and len(seen) == len(pages) and successes == len(pages)
@@ -578,7 +643,8 @@ def main(argv=None):
     r.add_argument("--binary", required=True)
     r.add_argument("--manifest", required=True)
     r.add_argument("--output", required=True, help="new, unique run-directory; never overwritten")
-    r.add_argument("--engine", required=True, help="engine configuration ID from engines.json")
+    r.add_argument("--engine", required=True, help="engine configuration ID from engines.json or explicit paddleocr-vl-1.8")
+    r.add_argument("--paddle-profile", help="local pinned library and model profile for paddleocr-vl-1.8")
     r.add_argument("--engines-json", default=runner.DEFAULT_ENGINES)
     r.add_argument("--ocr-arg", action="append", default=[], help="append one OCR flag/value, use --ocr-arg=--flag")
     r.add_argument("--device", choices=["cpu", "gpu"], default="cpu")

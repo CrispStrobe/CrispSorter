@@ -533,11 +533,15 @@ jobs:
                   frame.save(tiff, save_all=True, append_images=[frame.copy()])
               command = [sys.argv[1], "ocr", str(tiff), *args, "--offline"]
               outputs = []
-              for flags in ([], ["--stream-pages"]):
+              journal = pathlib.Path(directory) / "resume"
+              resume = ["--stream-pages", "--page-journal", str(journal)]
+              for flags in ([], ["--stream-pages"], resume, resume):
                   run = subprocess.run(command + flags, capture_output=True, text=True, timeout=600)
                   assert run.returncode == 0, run.stderr[-4000:]
                   outputs.append(json.loads(run.stdout)["text"])
-              assert outputs[0] == outputs[1], "streamed recognition changed text"
+              assert len(set(outputs)) == 1, "streaming or restart changed text"
+              assert len(list(journal.glob("page-*.json"))) == 2
+              assert json.loads((journal / "complete.json").read_text())["pages"] == 2
               pages = outputs[1].split("\f")
               assert len(pages) == 2 and all("cobalt" in page.lower() for page in pages), pages
           print("resident-model OCR: streamed and collected real TIFF page text matches")

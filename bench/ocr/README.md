@@ -95,8 +95,9 @@ sustained-throughput benchmark: its separate warm-up process cannot keep model w
 resident in subsequent processes. `resident.py` is a separate, local-first benchmark for
 `crispsorter ocr-batch-worker` (requires a build exposing that command). It deliberately
 uses a single child process per invocation and never restarts it to hide a crash or timeout.
-Use it to quantify residence and scheduling improvements; it does **not** make the current
-sequential worker a native continuous-batching implementation.
+Use it to quantify residence and scheduling improvements. Ordinary OCR requests run
+sequentially. The [Paddle document profile](#paddle-document-profile) can batch regions
+inside one page.
 
 1. Prepare hash-verified input files **before** timing (this command may download the
    existing pinned public evaluation corpus). Alternatively provide a local JSON Lines
@@ -197,6 +198,58 @@ layout-structured parity or reference-equivalent throughput.
 
 Dry tests (no native binary, credentials, network or GPU):
 `python3 -m unittest discover -s bench/ocr/tests -p test_resident.py -v`.
+
+### Paddle document profile
+
+The explicit `paddleocr-vl-1.8` engine runs PP-DocLayoutV4 and a resident PaddleOCR-VL
+recognizer on one local PNG or JPEG page per manifest ID. Outside this benchmark
+the native worker also accepts `--stream-pages` in a request's arguments for TIFF
+or PDF documents. Render those documents to individual images before benchmarking
+so each measured page has its own source hash and gold annotation. Follow the
+[native worker setup](../../docs/ocr-paddle-worker.md) to prepare a trusted library,
+the exact F32 layout and F16 recognizer, and a local profile. Only this benchmark
+uses the special engine ID. The desktop defaults and scalar `paddle` engine stay unchanged.
+
+```sh
+python3 bench/ocr/resident.py run --binary /path/to/crispsorter \
+    --manifest pages.jsonl --engine paddleocr-vl-1.8 --device cpu \
+    --paddle-profile /path/to/profile.json --output results-paddle-01 \
+    --warmup 1 --max-cer .03 --require-quality
+```
+
+The controller verifies all three file hashes before timing and passes the profile
+once at process startup. It enables both native gates and sets
+`QWEN2VL_OCR_FORCE_CPU` according to `--device`. The process reads the explicit
+profile independently of saved app settings. The controller rejects download,
+cache, weight and extra OCR arguments for this mode. Preserve the same profile bytes
+across shards, including absolute file paths. The first request time includes the
+worker's own integrity checks and model initialization.
+
+For a separate page correction run, add the JSON boolean `"rectify": true` to
+the profile. The controller enables `CRISPEMBED_PADDLE_RECTIFY=1` for that worker.
+The native library must provide `crispembed_paddle_document_init_ex`. The default
+is `false`, including for existing profiles. The benchmark checks the recorded
+crop method, page correction mode, rotation and transform evidence on each
+success and again when replaying receipts. A corrected run may use a plain
+slice, a quarter turn or a homography according to the layout model's output.
+Compare profiles in separate run directories.
+
+Each receipt retains the raw ordered text, Markdown and native `document` where available,
+including partial block outputs and truncation evidence. A successful response must
+match the profile and source hashes, ordered block text, terminal IDs and graph
+counters. In the GPU arm, a page needs a hardware device identity and shared
+decoder steps. The controller checks placement for projections and attention
+in every shared vision, prefill and decode step, including KV writes in prefill
+and decode. Differently shaped crops can share decode without packing prefill.
+A single recognized region cannot provide shared decode evidence.
+An unsupported GPU claim remains in the receipt as `native_ok: true`, with
+`ok: false` and an explanation. Older CPU captures without phase counters
+remain usable. The layout stage still runs on CPU.
+
+Summary quality metrics score **text only**. The per-page `structure_sha256` binds
+an independent [structural review](route-policy.md) to the exact returned document.
+Neither a successful completion nor a text score establishes reading order, table
+accuracy or formula correctness.
 
 ## Optional OvisOCR2 comparison
 

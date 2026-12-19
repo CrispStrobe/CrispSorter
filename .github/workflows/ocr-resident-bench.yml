@@ -4,11 +4,19 @@ on:
   pull_request:
     paths:
       - 'bench/ocr/**'
+      - 'src-tauri/src/cli/ocr_paddle.rs'
+      - 'src-tauri/src/cli/ocr_worker_protocol.rs'
+      - 'src-tauri/src/extractors/image_input.rs'
+      - 'src-tauri/src/extractors/page_source.rs'
       - '.github/workflows/ocr-resident-bench.yml'
   push:
     branches: [main]
     paths:
       - 'bench/ocr/**'
+      - 'src-tauri/src/cli/ocr_paddle.rs'
+      - 'src-tauri/src/cli/ocr_worker_protocol.rs'
+      - 'src-tauri/src/extractors/image_input.rs'
+      - 'src-tauri/src/extractors/page_source.rs'
       - '.github/workflows/ocr-resident-bench.yml'
   workflow_dispatch:
 
@@ -18,10 +26,13 @@ permissions:
 jobs:
   dry-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Exercise resident worker protocol and benchmark accounting
         run: python3 -m unittest discover -s bench/ocr/tests -p test_resident.py -v
       - name: Exercise independent gold class qualification and holdout comparison
         run: python3 -m unittest discover -s bench/ocr/tests -p test_route_policy.py -v
+
+      - name: Test production Paddle worker, JPEG validation and framing without the desktop dependencies
+        run: cargo test --locked --manifest-path bench/ocr/native/Cargo.toml --features pdf-render

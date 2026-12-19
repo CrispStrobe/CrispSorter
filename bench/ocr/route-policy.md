@@ -20,8 +20,8 @@ operator attestations and supplied model hash receipts still require independent
      and duplicate page IDs are rejected; duplicate bytes don't inflate minimum sample counts.
    - `label_source`: independent annotation provenance (e.g. panel manifest revision).
    - `requires_structure`: explicit Boolean. True requires a structured native artifact
-     and independently checked structure/reading order; current text-only worker cannot
-     establish that evidence. Digital bypass additionally needs independent text-layer
+     and independently checked structure/reading order. The explicit Paddle document
+     worker produces this artifact. Digital bypass additionally needs independent text-layer
      coverage and readability evidence before any production integration.
 
 2. One or more `resident.py` session directories (`session.json`, `receipts.jsonl`) per
@@ -38,7 +38,11 @@ operator attestations and supplied model hash receipts still require independent
    certify completion lacking a native finish reason. An explicit native truncation always
    fails. For `requires_structure` the row must also supply `structure_sha256` (SHA-256 of
    UTF-8 `resident.json_line(response["structure"])`), matching the actual returned structured
-   dict/list artifact. Text-only receipts or stale review hashes never qualify structured work.
+   dict/list artifact. For the [Paddle document profile](README.md#paddle-document-profile),
+   use `response["document"]` instead. The per-page result already records this digest.
+   Profile and artifact pins, input hashes, block completion, text and device evidence
+   are checked again during review. Text-only receipts or stale review hashes never
+   qualify structured work.
    Reported detector confidence is not a correctness/completeness certificate.
 
 Example (paths/engine IDs illustrative; no real benchmarks run by this command):
