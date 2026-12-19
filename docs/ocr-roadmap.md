@@ -1,5 +1,7 @@
 # OCR roadmap
 
+[Bulk OCR throughput programme](ocr-throughput-plan.md): extends OCR-18c with resident workers, bounded pipeline, durable jobs, quality-gated routing and measured throughput (2026-12-19).
+
 This is the scoped implementation plan for closing the gaps between CrispSorter's
 document review workspace and established desktop OCR workflows. It covers the
 whole application, including existing PDF, DOCX, indexing, template, and watched
