@@ -91,6 +91,10 @@ journal does not snapshot the external native runtime beyond the hashed library
 and pinned model files, and does not cover interactive review, the GUI or the
 index. See [page journals](ocr-journal.md) for the separate plain-text format.
 
+An incomplete recognition stops journaled processing at that page. The response
+includes its partial evidence and the journal retains the preceding successful
+pages. Retrying the same request starts recognition again at the failed page.
+
 To use the same arguments with the `crispsorter` CLI, install the regular
 executable `crispsorter-paddle-worker` (with `.exe` on Windows) beside the
 trusted CLI binary. The CLI launches only this sibling and forwards the
