@@ -20,7 +20,8 @@ its NDJSON request arguments ([PR 142](https://github.com/CrispStrobe/CrispSorte
 standalone text command's, and the worker replay path reuses its existing
 manifest and lock checks; `--out`, structured renders, `--pdfa` and `--stamp`
 remain rejected in worker requests. Publication stays with the controller.
-Local parser/validation tests cover acceptance; an end-to-end real-model
+Local parser/validation test added for acceptance without running a model;
+hosted CI has not yet compiled or run it. An end-to-end real-model
 resume run on hosted CI, GUI/index journaling and production queue integration
 remain open. See the [journal guide](docs/ocr-journal.md).
 
