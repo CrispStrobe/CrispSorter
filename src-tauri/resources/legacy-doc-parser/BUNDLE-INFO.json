@@ -1,0 +1,11 @@
+{
+  "name": "legacy-doc-parser.js",
+  "apiVersion": 1,
+  "ref": "refs/tags/js-v0.1.0",
+  "commit": "9b7e7bfe3b3e450e916ed80cb57db3d782dea945",
+  "dartVersion": "3.14.2",
+  "compiler": "dart compile js -O2 --no-source-maps",
+  "sha256": "33ccf6e3fba54bd933be322a94b540b913d85dee22206d131a3031d5d4d989db",
+  "bytes": 514373,
+  "license": "MPL-2.0"
+}
