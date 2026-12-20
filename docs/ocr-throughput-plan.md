@@ -70,6 +70,7 @@ and synthetic worker cases, not a finished all-platform native qualification.
 | Corpus/source pin | [#132](https://github.com/CrispStrobe/CrispSorter/pull/132), merge `80729283`: runtime-lock/scorer metadata corrected; all four upstream Git blobs at both source revisions verified byte-identical; gold/scorer unchanged. | Benchmark suite passed 41/41 after correction. Preserve pinned data. |
 | CS-TH06 (evaluation only) | [#133](https://github.com/CrispStrobe/CrispSorter/pull/133), merge `d1c2a517`: offline class qualification and holdout comparison, correct/complete/latency/cost gates, structural review requirement. 7 focused and 48/48 integrated benchmark tests pass. | Independently labeled real corpus, classifier accuracy, permissive/qualified model choice, native runtime routing integration and user-facing evidence remain pending. No changed automatic routes. |
 | CS-TH03 (first bounded headless path) | [#134](https://github.com/CrispStrobe/CrispSorter/pull/134), merge `a25e9452`: opt-in `--stream-pages` for plaintext OCR/resident worker; overlapping raster/recognition, at most current+next source PNG, ordered output and cleanup. 18 production page-source tests with/without PDF support, real two-page rotated PDFium geometry/pixel parity, 5 CLI/parser controls passed. | Full native real TIFF OCR parity CI [50483247048](https://github.com/CrispStrobe/CrispSorter/actions/runs/50483247048) queued; structured/interactive/index paths unchanged; full in-memory page pipeline and per-page durable production job still open. |
+| CS-TH04 (structured worker journal) | [PR 138](https://github.com/CrispStrobe/CrispSorter/pull/138) prepares an opt-in `--page-journal DIR` for `--stream-pages` requests: immutable manifest, atomic per-page records, complete marker, directory lock and fail-closed replay. Isolated `crispsorter-paddle-worker` crate tests cover interrupted resume, zero-recognition replay, lock exclusivity, source/profile mismatch and tampered records. | Hosted workflow/real-model run, interactive review/GUI/index journaling and production queue integration remain open. |
 
 ## Resident document and recovery paths
 
@@ -94,7 +95,11 @@ and synthetic worker cases, not a finished all-platform native qualification.
   isolated process test killed the worker during the second TIFF page.
   Restart reused the first page and published the ordered text once.
   The test used the production journal and raster code with a substitute
-  recognizer. Structured-worker journals and interactive recovery remain open.
+  recognizer. The [structured Paddle worker](ocr-paddle-worker.md#resume-a-structured-paddle-job)
+  now has its own opt-in `--page-journal` manifest, atomic page records,
+  complete marker and directory lock, with source/profile/worker binding and
+  damage rejection; worker tests pass locally. Interactive review, GUI and
+  index journaling remain open.
 
 Before changing defaults, qualify a released native library in the complete
 application, including isolated worker packaging on each platform. Benchmark against

@@ -65,8 +65,31 @@ export CRISPEMBED_PADDLEOCR_VL_MMAP=1 QWEN2VL_OCR_FORCE_CPU=1
 "$worker" ocr-batch-worker --offline --paddle-profile /absolute/profile.json <<'REQUESTS'
 {"id":"page","path":"/absolute/page.png","args":["--engine","paddleocr-vl-1.8"]}
 {"id":"book","path":"/absolute/book.tiff","args":["--engine","paddleocr-vl-1.8","--stream-pages"]}
+{"id":"resumed","path":"/absolute/book.tiff","args":["--engine","paddleocr-vl-1.8","--stream-pages","--page-journal","/absolute/private/job-dir"]}
 REQUESTS
 ```
+
+### Resume a structured Paddle job
+
+Add `--page-journal /absolute/private/job-dir` to a `--stream-pages` request
+to keep durable checkpoints for that source and profile. The directory must be
+absolute and private; the worker creates it if absent and refuses one already
+locked by another worker. `manifest.json` binds the source bytes, format,
+profile digest, worker executable digest, engine and pinned layout/recognizer
+identities. `page-00000001.json` and later files store each committed page's
+RGB digest and ordered structured result before the next page is recognized;
+`complete.json` records the ordered page digests and text/Markdown digests once
+every page has been processed. Records are written atomically and the directory
+is synced on Unix. Restarting the same request re-renders the source, verifies
+each committed page's pixels and geometry, and recognizes only pages after the
+last committed one; a completed journal is replayed without recognition but
+still returns the same response. A changed source, profile, engine, format or
+worker, a damaged/swapped record, a non-contiguous record set or a mismatched
+complete marker fails closed instead of overwriting the directory. Page files
+contain clear structured text; remove the job directory when finished. The
+journal does not snapshot the external native runtime beyond the hashed library
+and pinned model files, and does not cover interactive review, the GUI or the
+index. See [page journals](ocr-journal.md) for the separate plain-text format.
 
 To use the same arguments with the `crispsorter` CLI, install the regular
 executable `crispsorter-paddle-worker` (with `.exe` on Windows) beside the

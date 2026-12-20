@@ -2,8 +2,10 @@
 //! different processes. Resolving the new C symbols alone is insufficient:
 //! on ELF, the old library can interpose on internal C++ model functions.
 use std::path::Path;
+#[cfg(feature = "sidecars")]
 use std::process::Command;
 
+#[cfg(feature = "sidecars")]
 fn launch(exe: &Path, profile: &Path) -> Result<Command, String> {
     if !profile.is_absolute() {
         return Err("Paddle profile requires an absolute path".into());
@@ -28,6 +30,7 @@ fn launch(exe: &Path, profile: &Path) -> Result<Command, String> {
     Ok(cmd)
 }
 
+#[cfg(feature = "sidecars")]
 pub(super) fn run(profile: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("Locate the CLI: {e}"))?;
     let mut cmd = launch(&exe, profile)?;
@@ -50,7 +53,14 @@ pub(super) fn run(profile: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(not(feature = "sidecars"))]
+pub(super) fn run(_profile: &Path) -> Result<(), String> {
+    // Sandboxed builds cannot spawn a sibling executable. The in-process
+    // Paddle document path needs the sidecars feature.
+    Err("Isolated Paddle worker requires a build with the sidecars feature".into())
+}
+
+#[cfg(all(test, feature = "sidecars"))]
 mod tests {
     use super::*;
     #[test]
@@ -70,5 +80,15 @@ mod tests {
         assert_eq!(cmd.get_program(), helper.as_os_str());
         assert_eq!(cmd.get_args().last(), Some(profile.as_os_str()));
         assert_eq!(cmd.get_args().count(), 4);
+    }
+}
+
+#[cfg(all(test, not(feature = "sidecars")))]
+mod sandboxed_tests {
+    use super::*;
+    #[test]
+    fn sandboxed_build_never_spawns_the_worker() {
+        let err = run(Path::new("/tmp/profile.json")).unwrap_err();
+        assert!(err.contains("sidecars"), "{err}");
     }
 }
