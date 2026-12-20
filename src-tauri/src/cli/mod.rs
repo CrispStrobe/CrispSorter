@@ -2531,8 +2531,8 @@ fn cmd_ocr(
     if stream_pages && render != "text" {
         return Err("--stream-pages supports only plain-text OCR; structured renders retain their reviewed page images".into());
     }
-    if batch_response.is_some() && (render != "text" || out_path.is_some() || page_journal.is_some() || pdfa || stamp.is_some()) {
-        return Err("OCR batch worker accepts only text output, without --out, --page-journal, --pdfa or --stamp".into());
+    if batch_response.is_some() && (render != "text" || out_path.is_some() || pdfa || stamp.is_some()) {
+        return Err("OCR batch worker accepts only text output, without --out, --pdfa or --stamp".into());
     }
     if !file.exists() {
         return Err(format!("file not found: {}", file.display()));
