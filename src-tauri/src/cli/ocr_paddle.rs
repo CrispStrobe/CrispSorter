@@ -432,6 +432,7 @@ impl PaddleJournal {
                 || record.rgb_sha256.len() != 64
                 || !record.rgb_sha256.bytes().all(|b| b.is_ascii_hexdigit())
                 || record.page["page_number"] != json!(number)
+                || record.page["ok"] != true
                 || page_sha256(&record.page)? != record.page_sha256
             {
                 return Err(format!(
@@ -644,10 +645,11 @@ fn stream_document_with_journal(
     let mut size = 0usize;
     let mut complete = true;
     let mut truncated = false;
+    let mut paused_on_page = false;
     let mut expected = None;
     let mut text = Vec::new();
     let mut markdown = Vec::new();
-    page_source::stream_rgb_pages(snapshot.path(), &ext, |index, total, rgb, points| {
+    let stream = page_source::stream_rgb_pages(snapshot.path(), &ext, |index, total, rgb, points| {
         if index == 0 {
             expected = total;
         }
@@ -656,39 +658,23 @@ fn stream_document_with_journal(
             "unexpected page order"
         );
         let rgb_sha256 = digest_hex(rgb.as_raw());
-        let page = match journal.as_mut() {
-            Some(j) => {
-                if let Some(record) = j.committed(index + 1) {
-                    anyhow::ensure!(
-                        record.rgb_sha256 == rgb_sha256,
-                        "Paddle page journal committed pixels changed"
-                    );
-                    let page = record.page.clone();
-                    anyhow::ensure!(
-                        page["page_number"] == json!(index + 1)
-                            && page["size_points"] == json!(points),
-                        "Paddle page journal page geometry changed"
-                    );
-                    page
-                } else {
-                    anyhow::ensure!(
-                        j.next_page() == index + 1,
-                        "Paddle page journal is missing a committed page"
-                    );
-                    let mut page = recognize(rgb).map_err(anyhow::Error::msg)?;
-                    page["page_number"] = json!(index + 1);
-                    page["size_points"] = json!(points);
-                    j.write_page(index + 1, &rgb_sha256, &page)
-                        .map_err(anyhow::Error::msg)?;
-                    page
-                }
-            }
-            None => {
-                let mut page = recognize(rgb).map_err(anyhow::Error::msg)?;
-                page["page_number"] = json!(index + 1);
-                page["size_points"] = json!(points);
-                page
-            }
+        let committed = journal.as_ref().and_then(|j| j.committed(index + 1));
+        let page = if let Some(record) = committed {
+            anyhow::ensure!(
+                record.rgb_sha256 == rgb_sha256,
+                "Paddle page journal committed pixels changed"
+            );
+            anyhow::ensure!(
+                record.page["page_number"] == json!(index + 1)
+                    && record.page["size_points"] == json!(points),
+                "Paddle page journal page geometry changed"
+            );
+            record.page.clone()
+        } else {
+            let mut page = recognize(rgb).map_err(anyhow::Error::msg)?;
+            page["page_number"] = json!(index + 1);
+            page["size_points"] = json!(points);
+            page
         };
         complete &= page["ok"] == true;
         truncated |= page["truncated"] == true;
@@ -704,25 +690,45 @@ fn stream_document_with_journal(
             size <= 15 << 20,
             "structured document exceeds the response limit; split the source into smaller groups"
         );
+        if let Some(j) = journal.as_mut() {
+            if page["ok"] != true {
+                paused_on_page = true;
+            } else if j.committed(index + 1).is_none() {
+                j.write_page(index + 1, &rgb_sha256, &page)
+                    .map_err(anyhow::Error::msg)?;
+            }
+        }
         text.push(raw.to_owned());
         markdown.push(md.to_owned());
         pages.push(page);
+        anyhow::ensure!(!paused_on_page, "incomplete journal page");
         Ok(())
-    })
-    .map_err(|e| format!("Paddle stream failed on page {}: {e:#}", pages.len() + 1))?;
-    if pages.is_empty() || expected.is_some_and(|n| n != pages.len()) {
-        return Err("incomplete page stream".into());
+    });
+    match stream {
+        Err(e) if !paused_on_page => {
+            return Err(format!("Paddle stream failed on page {}: {e:#}", pages.len() + 1));
+        }
+        Ok(()) if pages.is_empty() || expected.is_some_and(|n| n != pages.len()) => {
+            return Err("incomplete page stream".into());
+        }
+        _ => {}
     }
     let text_joined = text.join(page_source::PAGE_SEPARATOR);
     let markdown_joined = markdown.join(page_source::PAGE_SEPARATOR);
-    if let Some(j) = journal.as_ref() {
+    if let Some(j) = journal.as_ref().filter(|_| !paused_on_page) {
         j.finish(&pages, &text_joined, &markdown_joined)?;
     }
     let mut out = json!({"ok":complete, "engine":ENGINE, "source_sha256":source_sha256,
         "page_count":pages.len(), "text":text_joined,
         "markdown":markdown_joined, "truncated":truncated,
         "finish_reason":if truncated {"length"} else if complete {"stop"} else {"error"}});
-    if !complete {
+    if paused_on_page {
+        out["error"] = json!(format!(
+            "incomplete recognition on page {}; journal saved through page {}",
+            pages.len(),
+            pages.len() - 1
+        ));
+    } else if !complete {
         out["error"] = json!("incomplete recognition in page stream");
     }
     out["pages"] = Value::Array(pages);
@@ -1227,6 +1233,54 @@ mod tests {
             "extra"
         ])
         .is_err());
+    }
+
+    #[test]
+    fn structured_journal_retries_incomplete_recognition() {
+        let (_temp, source) = tiff_pages(&[32, 98, 120]);
+        let root = tempfile::tempdir().unwrap();
+        let job = root.path().join("job");
+        let profile = "a".repeat(64);
+        let context = || JournalContext {
+            dir: &job,
+            profile_sha256: &profile,
+        };
+        let mut calls = Vec::new();
+        let incomplete = stream_document_with_journal(&source, Some(context()), |rgb| {
+            let level = rgb.as_raw()[0];
+            calls.push(level);
+            let mut d = page();
+            d["blocks"][0]["text"] = json!(level.to_string());
+            if level == 98 {
+                d["blocks"][0]["status"] = json!("length");
+            }
+            project(d, &settings())
+        })
+        .unwrap();
+        assert_eq!(calls, [32, 98]);
+        assert_eq!(incomplete["ok"], false);
+        assert_eq!(incomplete["finish_reason"], "length");
+        assert_eq!(
+            incomplete["pages"][1]["document"]["blocks"][0]["text"],
+            "98"
+        );
+        assert!(job.join("page-00000001.json").is_file());
+        assert!(!job.join("page-00000002.json").exists());
+        assert!(!job.join("complete.json").exists());
+
+        calls.clear();
+        let resumed = stream_document_with_journal(&source, Some(context()), |rgb| {
+            let level = rgb.as_raw()[0];
+            calls.push(level);
+            let mut d = page();
+            d["blocks"][0]["text"] = json!(level.to_string());
+            project(d, &settings())
+        })
+        .unwrap();
+        assert_eq!(calls, [98, 120]);
+        assert_eq!(resumed["ok"], true);
+        assert_eq!(resumed["page_count"], 3);
+        assert!(job.join("complete.json").is_file());
     }
 
     #[test]
