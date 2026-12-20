@@ -4151,6 +4151,7 @@ so the split is mechanical.
   | `volume/mod.rs:137,164,201` | `mount`, `df`, `diskutil` | `getmntinfo(3)` / `statfs(2)` FFI | ✅ but see the note below |
   | `platform_share.rs:159,85` | `open`, `lp` | `tauri-plugin-opener` (already a dep, Cargo.toml:58); printing via the P32.2 seam | ⚠️ **the plan was wrong here** — see below |
   | `drives/tauri_commands.rs:213-217`, `cli/mod.rs:2562` | `fusermount3`, `umount` | none — FUSE is impossible under sandbox regardless. Drop. | ✅ `cli/mod.rs:2562` was *not* gated on `feature = "fuse"` at all; it is now gated on `sidecars` |
+  | `cli/ocr_paddle_process.rs` | sibling `crispsorter-paddle-worker` | honest error; the isolated process launcher is unavailable without `sidecars` | ✅ added after the structured Paddle worker was split into its own executable; compliance guard now watches the file |
 
   **Correction: `tauri-plugin-opener` does not solve this.** Its
   `reveal_item_in_dir` is genuinely sandbox-safe (`NSWorkspace.
