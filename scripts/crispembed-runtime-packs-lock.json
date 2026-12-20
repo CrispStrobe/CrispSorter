@@ -1,0 +1,8 @@
+{
+  "schema": "crispembed-runtime-packs-v1",
+  "repository": "CrispStrobe/CrispEmbed",
+  "ggml_commit": "3a27b6c665b191cb230be367db5c52d81dd3e2ac",
+  "packs": {
+    "cuda": {}
+  }
+}

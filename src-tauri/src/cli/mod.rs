@@ -65,7 +65,7 @@ mod pdf_options;
 pub const SUBCOMMANDS: &[&str] = &[
     "version", "doctor", "catalog", "index", "batch", "chat", "images",
     "sync", "ocr", "kie", "table", "math-ocr", "zone", "pdf", "docx", "convert",
-    "search", "watch", "drives", "secrets", "intended-purpose", "models", "manpage", "completion", "help", "--help", "-h",
+    "search", "watch", "drives", "secrets", "intended-purpose", "models", "runtime", "manpage", "completion", "help", "--help", "-h",
     "--version", "-V",
 ];
 
@@ -108,6 +108,39 @@ struct Cli {
     accept_intended_purpose: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum RuntimeCmd {
+    /// Devices this process registered, the chosen device and the CUDA pack state.
+    Status {
+        /// Also query device memory (creates a CUDA context).
+        #[arg(long)]
+        memory: bool,
+    },
+    /// Download, verify (SHA-256 against the pinned lock) and install a pack.
+    Install {
+        #[arg(value_parser = ["cuda"])]
+        pack: String,
+        /// Install from a local archive instead of downloading (still verified).
+        #[arg(long)]
+        from: Option<PathBuf>,
+    },
+    /// Remove an installed pack (takes effect at the next start if it is loaded).
+    Remove {
+        #[arg(value_parser = ["cuda"])]
+        pack: String,
+    },
+    /// Re-hash every installed file against the install manifest.
+    Verify {
+        #[arg(value_parser = ["cuda"])]
+        pack: String,
+    },
+    /// Device preference: auto (CUDA > discrete Vulkan > CPU), cuda, vulkan or cpu.
+    Prefer {
+        #[arg(value_parser = ["auto", "cuda", "vulkan", "cpu"])]
+        device: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -215,6 +248,11 @@ enum Command {
     Version,
     /// Check the environment — model paths, optional system tools, etc.
     Doctor,
+    /// GPU runtime: ggml devices, device preference and the optional CUDA pack.
+    Runtime {
+        #[command(subcommand)]
+        cmd: RuntimeCmd,
+    },
     /// Catalog (Cathy/Catfish .caf) operations.
     Catalog {
         #[command(subcommand)]
@@ -2345,6 +2383,7 @@ fn run_on_current_stack() -> ExitCode {
     let result: Result<(), String> = match cli.command {
         Command::Version => cmd_version(cli.format),
         Command::Doctor => cmd_doctor(cli.format),
+        Command::Runtime { cmd } => cmd_runtime(cli.format, cmd),
         Command::Catalog { cmd } => match cmd {
             CatalogCmd::Scan { folder, out, hash, max_size, allow_partial, follow_symlinks } => {
                 cmd_catalog_scan(cli.format, folder, out, hash, max_size, allow_partial, follow_symlinks)
@@ -2943,6 +2982,7 @@ fn cmd_doctor(out: OutFormat) -> Result<(), String> {
                     .map(|p| p.exists())
                     .unwrap_or(false),
                 "lance_dir": lance_dir.as_ref().map(|p| p.display().to_string()),
+                "gpu_runtime": crate::gpu_runtime::report(),
             });
             println!("{}", payload);
         }
@@ -2963,6 +3003,60 @@ fn cmd_doctor(out: OutFormat) -> Result<(), String> {
 }
 
 fn yn(b: bool) -> &'static str { if b { "✓" } else { "✗" } }
+
+fn cmd_runtime(out: OutFormat, cmd: RuntimeCmd) -> Result<(), String> {
+    use crate::gpu_runtime as rt;
+    let print = |value: serde_json::Value, text: &dyn Fn(&serde_json::Value)| match out {
+        OutFormat::Json => println!("{value}"),
+        OutFormat::Text => text(&value),
+    };
+    match cmd {
+        RuntimeCmd::Status { memory } => {
+            let status = rt::status_json(memory);
+            print(status, &|v| {
+                if let Some(report) = rt::report() {
+                    println!("{}", report.summary());
+                }
+                let pack = &v["cuda_pack"];
+                println!("CUDA pack available for {}: {}", v["platform"].as_str().unwrap_or("?"), yn(pack["available"].as_bool() == Some(true)));
+                println!("CUDA pack installed:              {}", yn(pack["installed"].as_bool() == Some(true)));
+                if let Some(e) = pack["installed_error"].as_str() { println!("  problem: {e}"); }
+                for gpu in v["nvidia"]["gpus"].as_array().into_iter().flatten() {
+                    println!("NVIDIA: {} (driver {})", gpu["name"].as_str().unwrap_or("?"), gpu["driver_version"].as_str().unwrap_or("?"));
+                }
+                if v["restart_required"].as_bool() == Some(true) { println!("Restart required for changes to take effect."); }
+            });
+        }
+        RuntimeCmd::Install { pack: _, from } => {
+            let mut last = 0u64;
+            let installed = rt::install_cuda(from.as_deref(), |done, total| {
+                if done == total || done.saturating_sub(last) >= 16 << 20 {
+                    last = done;
+                    eprintln!("[runtime] {:.1}/{:.1} MB", done as f64 / 1e6, total as f64 / 1e6);
+                }
+            })?;
+            print(serde_json::json!({"installed": installed, "restart_required": true}), &|_| {
+                println!("CUDA pack {} installed in {}; restart CrispSorter to use it.", installed.release, rt::root_dir().display());
+            });
+        }
+        RuntimeCmd::Remove { pack: _ } => {
+            let now = rt::pack::remove(&rt::root_dir(), rt::CUDA)?;
+            print(serde_json::json!({"removed": true, "immediate": now}), &|_| {
+                println!("{}", if now { "CUDA pack removed." } else { "CUDA pack is in use; it will be removed at the next start." });
+            });
+        }
+        RuntimeCmd::Verify { pack: _ } => {
+            let manifest = rt::pack::check_installed(&rt::root_dir(), rt::CUDA, rt::lock::runtime_ggml_commit(), true)?;
+            print(serde_json::json!({"verified": true, "pack": manifest}), &|_| println!("CUDA pack verified: every file matches its pinned SHA-256."));
+        }
+        RuntimeCmd::Prefer { device } => {
+            let pref = rt::DevicePreference::parse(&device).ok_or("unknown device preference")?;
+            rt::save_preference(pref)?;
+            print(serde_json::json!({"preference": pref}), &|_| println!("Device preference set to {} (next start).", pref.as_str()));
+        }
+    }
+    Ok(())
+}
 
 /// Check the host-side prerequisites for a FUSE mount without trying to
 /// mount anything.  This keeps `doctor` useful in packaged builds where the

@@ -1,0 +1,151 @@
+name: Windows GPU test build
+
+# Builds the Windows desktop exe with the shipped CrispEmbed/CrispASR Vulkan
+# runtimes and uploads the staged folder as a workflow artifact. Nothing is
+# published: it exists so the GPU runtime (Vulkan, CPU fallback, the optional
+# CUDA pack) can be exercised on real hardware without a local Rust build.
+# Uses the `local` profile (release without LTO), so it is not for
+# distribution.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['work/gpu-runtime']
+    paths:
+      - '.github/workflows/windows-gpu-test-build.yml'
+      - 'src-tauri/src/gpu_runtime/**'
+      - 'scripts/check_native_runtime_stage.py'
+
+concurrency:
+  group: windows-gpu-test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHONIOENCODING: utf-8
+  CXXFLAGS: -D_USE_MATH_DEFINES
+  # Keep equal to release.yml.
+  CRISPEMBED_REPO: CrispStrobe/CrispEmbed
+  CRISPEMBED_REF: v0.17.21
+  CRISPEMBED_COMMIT: e93b58b89dfcf1919097360812c3e40a42b5fe81
+  CRISPASR_REPO: CrispStrobe/CrispASR
+  CRISPASR_REF: v0.8.32
+  CRISPDOCX_REPO: CrispStrobe/crisp-docx
+  CRISPDOCX_REF: ddf7830d8d92e6b59b10874d144a59f163a256e1
+  CRISPEMBED_LIB_ASSET: crispembed-windows-x86_64-vulkan.zip
+  CRISPASR_LIB_ASSET: libcrispasr-windows-x86_64-vulkan.tar.gz
+  FEATURES: desktop,sidecars,audio-glint,crispasr-vulkan,crispembed-vulkan,ocr-reviewed-pdf,crispembed-license-api,ocr-photo-tools,translate-align,translate-nmt,pdf-render,pdf-zpdf,drive-filen-native,drive-internxt-native
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - name: Preserve committed source bytes
+        shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CRISPEMBED_REPO }}
+          ref: ${{ env.CRISPEMBED_COMMIT }}
+          path: _sibling/CrispEmbed
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CRISPASR_REPO }}
+          ref: ${{ env.CRISPASR_REF }}
+          path: _sibling/CrispASR
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CRISPDOCX_REPO }}
+          ref: ${{ env.CRISPDOCX_REF }}
+          path: _sibling/crisp-docx
+
+      - name: Download the CrispASR and CrispEmbed runtimes and pdfium
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest "https://github.com/$env:CRISPASR_REPO/releases/download/$env:CRISPASR_REF/$env:CRISPASR_LIB_ASSET" -OutFile crispasr-libs.tar.gz
+          New-Item -ItemType Directory -Force -Path _sibling/CrispASR/build-flutter-bundle | Out-Null
+          tar -xzf crispasr-libs.tar.gz -C _sibling/CrispASR/build-flutter-bundle --strip-components=1
+          Invoke-WebRequest "https://github.com/$env:CRISPEMBED_REPO/releases/download/$env:CRISPEMBED_REF/$env:CRISPEMBED_LIB_ASSET" -OutFile crispembed-libs.zip
+          python scripts/verify_crispembed_bundle.py crispembed-libs.zip --asset $env:CRISPEMBED_LIB_ASSET --source _sibling/CrispEmbed
+          if ($LASTEXITCODE -ne 0) { throw 'CrispEmbed bundle verification failed' }
+          New-Item -ItemType Directory -Force -Path _sibling/CrispEmbed/build | Out-Null
+          Expand-Archive crispembed-libs.zip -DestinationPath _sibling/CrispEmbed/build -Force
+          Invoke-WebRequest https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz -OutFile pdfium.tgz
+          New-Item -ItemType Directory -Force -Path _pdfium, src-tauri/bin | Out-Null
+          tar -xzf pdfium.tgz -C _pdfium
+          Copy-Item _pdfium/bin/pdfium.dll src-tauri/bin/ -Force
+          Get-ChildItem _sibling/CrispEmbed/build -Recurse -Include *.dll,*.lib | Select-Object -ExpandProperty FullName
+
+      - name: Rewrite sibling path deps for the CI layout
+        shell: bash
+        run: |
+          python - <<'EOF'
+          import pathlib, re
+          p = pathlib.Path('src-tauri/Cargo.toml')
+          s = p.read_text(encoding='utf-8')
+          s = re.sub(r'path\s*=\s*"\.\./\.\./CrispEmbed/([\w-]+)"', r'path = "../_sibling/CrispEmbed/\1"', s)
+          s = re.sub(r'path\s*=\s*"\.\./\.\./CrispASR/([\w-]+)"', r'path = "../_sibling/CrispASR/\1"', s)
+          s = re.sub(r'path\s*=\s*"\.\./\.\./crisp-docx/crates/([\w-]+)"', r'path = "../_sibling/crisp-docx/crates/\1"', s)
+          p.write_text(s, encoding='utf-8')
+          EOF
+          grep -n '_sibling' src-tauri/Cargo.toml
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - name: Install protoc
+        shell: pwsh
+        run: choco install protoc -y
+      - name: Configure native Windows Perl for vendored OpenSSL
+        uses: ./.github/actions/windows-native-perl
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.99.1'
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+          cache-on-failure: 'true'
+          shared-key: windows-gpu-test-build
+
+      - name: Build the frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build crispsorter.exe (local profile)
+        shell: bash
+        run: cargo build -p crispsorter --profile local --bin crispsorter --features "$FEATURES"
+
+      - name: Stage the exe with its runtimes
+        shell: pwsh
+        run: |
+          $stage = 'stage/CrispSorter'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target/local/crispsorter.exe $stage/
+          Copy-Item src-tauri/bin/pdfium.dll $stage/
+          # CrispASR first, CrispEmbed last: the shared ggml*.dll must be CrispEmbed's.
+          foreach ($source in @('_sibling/CrispASR/build-flutter-bundle', '_sibling/CrispEmbed/build')) {
+            Get-ChildItem -Path $source -Recurse -Filter '*.dll' -File | Copy-Item -Destination $stage -Force
+          }
+          python scripts/check_native_runtime_stage.py --stage $stage --runtime _sibling/CrispEmbed/build --require ggml-vulkan.dll
+          if ($LASTEXITCODE -ne 0) { throw 'native runtime stage check failed' }
+          & "$stage/crispsorter.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "crispsorter --version failed: $LASTEXITCODE" }
+          & "$stage/crispsorter.exe" runtime status
+          Get-ChildItem $stage | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crispsorter-windows-x86_64-gpu-test-${{ github.sha }}
+          path: stage
+          retention-days: 7
