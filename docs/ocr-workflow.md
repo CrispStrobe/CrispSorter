@@ -4,7 +4,7 @@ For document review, word evidence, full-passage corrections, and partial OCR
 with a before/after preview, see [OCR document workspace](ocr-workspace.md).
 For library task presets and recovery, see
 [Library workflows](library-workflows.md#ocr-recovery). The bundled runtime is
-pinned to CrispEmbed **0.17.16** in
+pinned to CrispEmbed **0.17.21** in
 [`scripts/crispembed-runtime-lock.json`](../scripts/crispembed-runtime-lock.json).
 Available operations depend on the installed build and models; an engine name
 in configuration is not evidence that it has been qualified on a document type.
@@ -186,6 +186,77 @@ forces OCR even on PDFs that already have a text layer (explicit request).
 
 > The output format flag is `--render` (not `--format`) — `-f/--format` is the
 > reserved global JSON/text envelope selector.
+
+For large multi-page PDFs or TIFFs, opt in to bounded page raster prefetch:
+
+```bash
+crispsorter ocr book.pdf --engine tesseract --language eng --stream-pages --offline
+crispsorter ocr scans.tiff --stream-pages --out scans.txt --offline
+```
+
+This text-only experimental path overlaps rasterization of the next page with
+recognition of the current one. At most two source raster PNGs are kept; OCR's
+own preprocessing assets and the final text are additional resources. It uses
+the same raster conversion, DPI/physical geometry and orientation policy as
+the collecting path. TIFF totals are unknown until decoding completes. Any
+late decode, render or recognition failure still rejects the complete document
+output, and the producer joins and drops its temporary pages on error. Use
+`--stream-pages` as a request argument in a resident OCR worker as well.
+
+This is not true model batching or a claim of higher OCR accuracy. It is
+currently headless-only: the PDF producer keeps PDFium's shared document lock
+until the stream completes, and structured/searchable export still retains
+its page assets, so `--stream-pages` cannot be combined with non-text renders.
+Interactive review/import and normal indexing are unchanged.
+
+For long text jobs, add `--page-journal DIR` to the standalone `ocr`
+command with `--stream-pages`. The [journal guide](ocr-journal.md) explains
+how to replay completed pages after an interruption and publish a new output.
+
+### CLI — resident OCR batch worker
+
+The examples below use the default text worker. For the optional
+[structured Paddle profile](ocr-paddle-worker.md), pass `--paddle-profile`
+when starting the worker. That mode uses a separate local native library,
+supports concurrent regions within a page and returns block evidence.
+
+For a corpus of independent page images, launch one local worker process and
+send NDJSON requests (one JSON object per line) on its stdin. The worker emits
+one NDJSON response per line on stdout, flushing it before reading another
+request. The existing text OCR command's model and preprocessing options are
+reused; the native model cache stays alive for repeated matching configurations.
+
+```bash
+printf '%s\n' \
+  '{"id":"p1","path":"/data/page-1.png","args":["--engine","glm","--cleanup","false"]}' \
+  '{"id":"p2","path":"/data/page-2.png","args":["--engine","glm","--cleanup","false"]}' \
+  | crispsorter ocr-batch-worker --offline
+```
+
+A successful response has `id`, `ok: true`, `engine`, `text`, `chars`,
+and `elapsed_ms`; a recognition failure has `id`, `ok: false`, `error`,
+and `elapsed_ms`. Malformed or oversized frames return a failure with a null
+ID and do not prevent later valid requests. Requests require an absolute local
+regular-file path, a nonempty ID (at most 256 bytes), and may contain at most
+128 extra OCR arguments and 1 MiB per NDJSON line. Text is limited to 16 MiB;
+exceeding the limit is an error, not silent truncation. Per-request arguments
+must be ordinary single-file OCR flags, not process-global flags or file /
+structured output options. Specify model-download and license consent flags on
+the worker process itself, never inside a request; `--offline` keeps benchmark
+runs independent of downloads. The worker requires noninteractive stdin so a
+model-download prompt cannot consume protocol input.
+
+The default worker processes each request serially. The existing GUI queue, reviewed
+document workflow and structured exports do not change. Controllers should
+freeze model, input and configuration identities (use a fixed `--ocr-config`
+snapshot), save acknowledged results durably before marking IDs done, keep
+only a bounded number of outstanding pages, and restart on failure/timeouts;
+the worker does not claim durability or deduplicate repeated IDs. Group
+matching configurations in one worker to avoid model cache eviction. A route
+that deliberately starts an isolated child process (e.g. low-memory Qwen2-VL)
+or uses an external OCR executable cannot gain the same model residency as an
+embedded model. Validate actual recognized text and device execution, not just
+`ok` or elapsed wall time, before reporting throughput.
 
 ### GUI — Settings → Smart OCR Pipeline
 

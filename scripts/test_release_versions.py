@@ -81,10 +81,11 @@ class ReleaseVersions(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'exact numeric'):
                     check_versions(self.root)
 
-    def run_preflight(self, mode, event='workflow_dispatch', ref='main'):
+    def run_preflight(self, mode, event='workflow_dispatch', ref='main', selector='windows'):
         source = Path(__file__).resolve().parents[1]
         (self.root / 'scripts').mkdir(exist_ok=True)
-        shutil.copyfile(source / 'scripts/check_release_versions.py', self.root / 'scripts/check_release_versions.py')
+        for script in ['check_release_versions.py','check_release_fill_in.py']:
+            shutil.copyfile(source / 'scripts' / script, self.root / 'scripts' / script)
         binary = self.root / 'bin'; binary.mkdir(exist_ok=True)
         fake = binary / 'gh'
         fake.write_text("""#!/usr/bin/env python3
@@ -94,9 +95,12 @@ args=sys.argv[1:]
 with Path(os.environ['TEST_CALLS']).open('a') as stream:stream.write(json.dumps(args)+'\\n')
 mode=os.environ['TEST_DRAFT_MODE']
 if args[:2]==['release','view']:
- if mode in ['draft','public']:
+ if mode in ['draft','public','public-missing-windows']:
   print(json.dumps({'isDraft':mode=='draft','targetCommitish':'older-workflow-source'}));sys.exit(0)
  sys.exit(1)
+if args[0]=='api' and args[1].endswith('/releases/tags/v0.15.1') and mode in ['draft','public','public-missing-windows']:
+ names=['CrispSorter_0.15.1_amd64.deb'] + ([] if mode=='public-missing-windows' else ['CrispSorter_0.15.1_x64-windows-portable-unsigned.zip'])
+ print(json.dumps({'draft':mode=='draft','assets':[{'name':n} for n in names]}));sys.exit(0)
 if args[0]=='api':
  print('HTTP 404' if mode=='missing' else 'HTTP 401',file=sys.stderr);sys.exit(1)
 if args[:2]==['release','create']:sys.exit(0)
@@ -111,14 +115,23 @@ raise SystemExit('Unexpected mock GitHub command')
         result=subprocess.run(['bash','-c',command],cwd=self.root,env={**os.environ,
             'PATH':str(binary)+os.pathsep+os.environ['PATH'],'GITHUB_REPOSITORY':'Example/Project',
             'GITHUB_EVENT_NAME':event,'GITHUB_REF_NAME':ref,'RUNNER_TEMP':str(self.root),
-            'TEST_CALLS':str(calls),'TEST_DRAFT_MODE':mode},capture_output=True,text=True,timeout=15)
+            'TEST_CALLS':str(calls),'TEST_DRAFT_MODE':mode,'CREATE_TAG':'false',
+            'CRISPSORTER_RELEASE_SELECTOR':selector,'CRISPSORTER_RELEASE_PUBLISH':'false'},capture_output=True,text=True,timeout=15)
         return result,[json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
 
     def test_same_version_retry_accepts_existing_draft_after_workflow_changes(self):
         result,calls=self.run_preflight('draft')
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(len(calls),1)
-        self.assertEqual(calls[0][:2],['release','view'])
+        self.assertEqual([call[:2] for call in calls],[['release','view'],['api','repos/Example/Project/releases/tags/v0.15.1']])
+
+    def test_public_partial_release_accepts_only_a_missing_platform_retry(self):
+        result,calls=self.run_preflight('public-missing-windows',selector='windows')
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('Release mode: fill-in',result.stdout)
+        for selector in ['all','linux']:
+            result,calls=self.run_preflight('public-missing-windows',selector=selector)
+            self.assertNotEqual(result.returncode,0)
+            self.assertFalse(any(call[:2]==['release','create'] for call in calls))
 
     def test_public_release_and_lookup_errors_never_create_or_mutate_a_release(self):
         for mode in ['public','api-error']:

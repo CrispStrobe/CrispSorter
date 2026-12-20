@@ -25,6 +25,10 @@ on:
       - Cargo.lock
       - src-tauri/src/main.rs
       - src-tauri/src/cli/mod.rs
+      - src-tauri/src/cli/ocr_paddle.rs
+      - src-tauri/src/cli/ocr_paddle_process.rs
+      - src-tauri/src/cli/ocr_worker_protocol.rs
+      - src-tauri/src/cli/ocr_batch_worker.rs
       - src-tauri/tauri.conf.json
       - src/app.html
       - src/app.css
@@ -36,6 +40,7 @@ on:
       - tests/scripts/test_desktop_startup.py
       - .github/workflows/ocr-paired-native.yml
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - src-tauri/src/image_pdf.rs
       - src-tauri/src/ocr_workspace.rs
@@ -64,9 +69,14 @@ on:
       - src-tauri/src/extractors/ocr_crispembed.rs
       - src-tauri/src/extractors/ocr_render.rs
       - src-tauri/src/extractors/page_source.rs
+      - src-tauri/src/extractors/ocr_journal.rs
       - src-tauri/Cargo.toml
       - src-tauri/src/main.rs
       - src-tauri/src/cli/mod.rs
+      - src-tauri/src/cli/ocr_paddle.rs
+      - src-tauri/src/cli/ocr_paddle_process.rs
+      - src-tauri/src/cli/ocr_worker_protocol.rs
+      - src-tauri/src/cli/ocr_batch_worker.rs
       - src-tauri/tauri.conf.json
       - src/app.html
       - src/app.css
@@ -97,6 +107,7 @@ env:
 
 jobs:
   paired:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     # Cold desktop code generation/linking includes mistralrs; checking its Rust
     # metadata alone does not prove the executable links or starts.
@@ -220,6 +231,9 @@ jobs:
           cargo test --locked -p crispsorter --lib --no-default-features \
             --features ocr-workspace \
             extractors::page_source::tests -- --test-threads=1
+          cargo test --locked -p crispsorter --lib --no-default-features \
+            --features ocr-workspace \
+            extractors::ocr_journal::tests -- --test-threads=1
           cargo test --locked -p crispsorter --lib --no-default-features \
             --features ocr-workspace \
             image_pdf::tests -- --test-threads=1

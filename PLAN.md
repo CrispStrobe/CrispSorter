@@ -13,6 +13,23 @@ security. Existing dated entries below describe historical work and constraints;
 they do not add approval or evidence requirements to normal retries.
 
 
+## Structured Paddle page journal — 19 December 2026
+
+[PR 138](https://github.com/CrispStrobe/CrispSorter/pull/138) adds an opt-in
+`--page-journal DIR` to the isolated structured Paddle worker for
+`--stream-pages` requests. The manifest binds source bytes, format, profile
+digest, worker executable, engine and pinned model hashes; atomic per-page
+records commit each structured page before the next page runs; `complete.json`
+records ordered page/text/Markdown digests; an exclusive lock protects the
+directory. Restart re-renders the source, checks committed pixels and geometry
+and recognizes only missing pages. Changed identity, damaged/swapped records,
+gaps and mismatched completion markers fail closed. Local isolated worker tests
+pass 33/33, including interruption on page 2, resumed reuse, zero-recognition
+replay, lock exclusivity, source/profile/worker mismatch and tamper rejection.
+No real-model or hosted run executed; interactive review, GUI/index journaling
+and production queue integration remain open. See the
+[worker guide](docs/ocr-paddle-worker.md#resume-a-structured-paddle-job).
+
 ## Current release and provider follow-up — 13 November 2026
 
 - Version 0.15.4 remains an unpublished standard release. Linux, Windows,
@@ -4134,6 +4151,7 @@ so the split is mechanical.
   | `volume/mod.rs:137,164,201` | `mount`, `df`, `diskutil` | `getmntinfo(3)` / `statfs(2)` FFI | ✅ but see the note below |
   | `platform_share.rs:159,85` | `open`, `lp` | `tauri-plugin-opener` (already a dep, Cargo.toml:58); printing via the P32.2 seam | ⚠️ **the plan was wrong here** — see below |
   | `drives/tauri_commands.rs:213-217`, `cli/mod.rs:2562` | `fusermount3`, `umount` | none — FUSE is impossible under sandbox regardless. Drop. | ✅ `cli/mod.rs:2562` was *not* gated on `feature = "fuse"` at all; it is now gated on `sidecars` |
+  | `cli/ocr_paddle_process.rs` | sibling `crispsorter-paddle-worker` | honest error; the isolated process launcher is unavailable without `sidecars` | ✅ added after the structured Paddle worker was split into its own executable; compliance guard now watches the file |
 
   **Correction: `tauri-plugin-opener` does not solve this.** Its
   `reveal_item_in_dir` is genuinely sandbox-safe (`NSWorkspace.

@@ -67,6 +67,30 @@ and its documented build depends on LGPL Qt. The existing bundled
 [BSD-style PDFium](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/LICENSE)
 has the strongest speed and integration result here.
 
+## Desktop queue indexing
+
+The Library queue used to extract every file in the webview: it read the
+whole file into JavaScript, hashed it there, parsed PDFs with pdf.js one file
+at a time, hashed it again natively and committed 16 documents per batch.
+It now claims 64 files and sends PDF, DOCX, EPUB, TXT, Markdown and HTML
+files to `index_ingest_native_batch`. Four native preparers fingerprint and
+extract concurrently (PDFium for PDFs, one read shared by hashing and
+parsing for PDFs up to 64 MiB), and ready documents are committed through
+the verified batch writer in 16 MiB text slices. The writer re-checks every
+source fingerprint under its lease; a failed batch is retried per document.
+
+Identity is unchanged: the plain path location, owner `local` and SHA-256
+source hash match the webview path, so re-indexing never duplicates a
+document. Rows with no native text layer, unsupported formats, extraction
+failures and remote indexes fall back to the previous path. With OCR
+enabled, PDFs keep using that path so scanned pages inside digital PDFs are
+still recognized. Natively indexed rows also record file size and
+modification time.
+
+The background watcher no longer hashes a committed source a second time
+after extraction; the writer's receipt check covers it. The explicit check
+remains for the "no text extracted" record, which has no writer receipt.
+
 ## Scaling on limited hardware
 
 - Put mutable catalogs, journals and active scratch on local or attached block

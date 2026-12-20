@@ -42,6 +42,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod ocr_options;
+mod ocr_batch_worker;
+mod ocr_worker_protocol;
+mod ocr_paddle_process;
 mod pdf_options;
 
 /// Subcommand names our CLI knows about. main.rs uses this for the
@@ -64,7 +67,7 @@ mod pdf_options;
 /// from the clap tree so it cannot drift again.
 pub const SUBCOMMANDS: &[&str] = &[
     "version", "doctor", "catalog", "index", "batch", "chat", "images",
-    "sync", "ocr", "kie", "table", "math-ocr", "zone", "pdf", "docx", "convert",
+    "sync", "ocr", "ocr-batch-worker", "kie", "table", "math-ocr", "zone", "pdf", "docx", "convert",
     "search", "watch", "drives", "secrets", "intended-purpose", "models", "manpage", "completion", "help", "--help", "-h",
     "--version", "-V",
 ];
@@ -308,6 +311,14 @@ enum Command {
         #[arg(long = "render", default_value = "text",
               value_parser = ["text", "hocr", "alto", "pdf"])]
         render: String,
+        /// Opt into headless bounded raster prefetch for multi-page PDF/TIFF.
+        /// Plain-text output only; the working set is current + next raster.
+        #[arg(long)]
+        stream_pages: bool,
+        /// Resume a streamed text job in a private directory. Keeps page text
+        /// locally. --out must be a new file outside the journal.
+        #[arg(long, value_name = "DIR", requires = "stream_pages")]
+        page_journal: Option<PathBuf>,
         /// Write the rendered output to this file instead of stdout. Required
         /// for `--render pdf` (binary). Defaults to a sensible extension.
         #[arg(long, value_name = "FILE")]
@@ -374,6 +385,15 @@ enum Command {
         /// Directory of tesseract-{lang} GGUFs for LID-based model auto-select.
         #[arg(long)]
         tess_model_dir: Option<String>,
+    },
+    /// Persistent OCR worker (text by default): request/response NDJSON on stdin/stdout.
+    /// Keep model contexts resident across pages. Use a controller for timeouts,
+    /// durable result storage, resume, and multi-GPU scheduling.
+    OcrBatchWorker {
+        /// Opt into a trusted local PP-DocLayoutV4 + PaddleOCR-VL-1.8 profile.
+        /// Needs the crispsorter-paddle-worker executable beside this CLI. Never use a profile from an untrusted source.
+        #[arg(long)]
+        paddle_profile: Option<PathBuf>,
     },
     /// Key-information extraction — pull structured fields from a document.
     /// OCRs the file, then runs zero-shot NER for the given field labels →
@@ -2402,22 +2422,11 @@ fn run_on_current_stack() -> ExitCode {
             Ok(())
         }
         Command::Manpage { out } => cmd_manpage(out),
-        Command::Ocr {
-            file, ocr_config, data_dir, engine, language, cpu_pixel_budget, source_type, det_model, rec_model, cleanup, denoise,
-            nafnet_model, layout, layout_engine, layout_threshold, drop_headers_footers,
-            punct_model, min_chars, min_confidence, render, out, pdfa, stamp,
-            sr, sr_model, sr_max_px, sr_engine, restore, restore_model, dewarp,
-            restore_engine, restore_task, dewarp_engine,
-            vlm_ocr_model, vlm_ocr_engine, truecase_model, lid_model, tess_model_dir,
-        } => cmd_ocr(
-            cli.format, file, engine, language, cpu_pixel_budget, source_type, det_model, rec_model, cleanup,
-            denoise, nafnet_model, layout, layout_engine, layout_threshold, drop_headers_footers,
-            punct_model, min_chars, min_confidence, render, out, pdfa, stamp,
-            sr, sr_model, sr_max_px, sr_engine, restore, restore_model, dewarp,
-            restore_engine, restore_task, dewarp_engine,
-            vlm_ocr_model, vlm_ocr_engine, truecase_model, lid_model, tess_model_dir,
-            ocr_config, data_dir, explicit_ocr,
-        ),
+        command @ Command::Ocr { .. } => dispatch_ocr(command, cli.format, explicit_ocr, None),
+        Command::OcrBatchWorker { paddle_profile } => match paddle_profile {
+            Some(profile) => ocr_paddle_process::run(&profile),
+            None => ocr_batch_worker::run(),
+        },
         Command::Kie { file, labels, threshold, lilt, lilt_model, data_dir, ocr_config } => {
             cmd_kie(cli.format, file, labels, threshold, lilt, lilt_model, data_dir, ocr_config)
         }
@@ -2443,6 +2452,34 @@ fn run_on_current_stack() -> ExitCode {
 
 // ── ad-hoc OCR ───────────────────────────────────────────────────────────────
 
+/// Reuse exactly the single-file CLI options in the persistent protocol.
+fn dispatch_ocr(
+    command: Command,
+    format: OutFormat,
+    explicit_ocr: std::collections::HashSet<String>,
+    batch_response: Option<&mut Option<serde_json::Value>>,
+) -> Result<(), String> {
+    match command {
+        Command::Ocr {
+            file, ocr_config, data_dir, engine, language, cpu_pixel_budget, source_type, det_model, rec_model, cleanup, denoise,
+            nafnet_model, layout, layout_engine, layout_threshold, drop_headers_footers,
+            punct_model, min_chars, min_confidence, render, stream_pages, page_journal, out, pdfa, stamp,
+            sr, sr_model, sr_max_px, sr_engine, restore, restore_model, dewarp,
+            restore_engine, restore_task, dewarp_engine,
+            vlm_ocr_model, vlm_ocr_engine, truecase_model, lid_model, tess_model_dir,
+        } => cmd_ocr(
+            format, file, engine, language, cpu_pixel_budget, source_type, det_model, rec_model, cleanup,
+            denoise, nafnet_model, layout, layout_engine, layout_threshold, drop_headers_footers,
+            punct_model, min_chars, min_confidence, render, stream_pages, page_journal, out, pdfa, stamp,
+            sr, sr_model, sr_max_px, sr_engine, restore, restore_model, dewarp,
+            restore_engine, restore_task, dewarp_engine,
+            vlm_ocr_model, vlm_ocr_engine, truecase_model, lid_model, tess_model_dir,
+            ocr_config, data_dir, explicit_ocr, batch_response,
+        ),
+        _ => Err("expected OCR command".into()),
+    }
+}
+
 /// Run the configurable OCR pipeline on a single file and print/write the
 /// result in the chosen render format (text / hOCR / ALTO / searchable PDF).
 #[allow(clippy::too_many_arguments)]
@@ -2466,6 +2503,8 @@ fn cmd_ocr(
     min_chars: i32,
     min_confidence: f32,
     render: String,
+    stream_pages: bool,
+    page_journal: Option<PathBuf>,
     out_path: Option<PathBuf>,
     pdfa: bool,
     stamp: Option<String>,
@@ -2487,10 +2526,17 @@ fn cmd_ocr(
     ocr_config: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     explicit: std::collections::HashSet<String>,
+    batch_response: Option<&mut Option<serde_json::Value>>,
 ) -> Result<(), String> {
     use crate::extractors::ocr_render::OcrOutputFormat;
     use crate::extractors::{OcrCleanupSpec, OcrPipelineConfig, OcrStageSpec};
 
+    if stream_pages && render != "text" {
+        return Err("--stream-pages supports only plain-text OCR; structured renders retain their reviewed page images".into());
+    }
+    if batch_response.is_some() && (render != "text" || out_path.is_some() || page_journal.is_some() || pdfa || stamp.is_some()) {
+        return Err("OCR batch worker accepts only text output, without --out, --page-journal, --pdfa or --stamp".into());
+    }
     if !file.exists() {
         return Err(format!("file not found: {}", file.display()));
     }
@@ -2573,7 +2619,10 @@ fn cmd_ocr(
     let engine = cfg.engine.clone().unwrap_or_else(|| "auto".into());
     options.ocr_pipeline = cfg.clone();
     // Recognition never downloads implicitly: show what is missing first.
-    crate::ocr_models::cli_ensure(&cfg, &[])?;
+    let extras = if page_journal.is_some() {
+        crate::extractors::ocr_journal::model_extras(&file, &options)
+    } else { Vec::new() };
+    crate::ocr_models::cli_ensure(&cfg, &extras)?;
 
     let fmt = OcrOutputFormat::from_name(&render)
         .ok_or_else(|| format!("unknown --render format: {render}"))?;
@@ -2593,10 +2642,24 @@ fn cmd_ocr(
 
     // Plain text: the existing whole-file path (multi-page aware, punct applied).
     if fmt == OcrOutputFormat::Text {
-        let doc = crate::extractors::extract_text_from_path_with_opts(&file, options)
-            .map_err(|e| format!("OCR failed: {e:#}"))?;
+        let doc = if let Some(dir) = page_journal.as_deref() {
+            crate::extractors::ocr_journal::extract(&file, options, dir, out_path.as_deref())
+        } else if stream_pages {
+            crate::extractors::extract_text_from_path_streaming_pages(&file, options)
+        } else {
+            crate::extractors::extract_text_from_path_with_opts(&file, options)
+        }.map_err(|e| format!("OCR failed: {e:#}"))?;
+        if let Some(response) = batch_response {
+            *response = Some(serde_json::json!({
+                "engine": engine,
+                "chars": doc.full_text.chars().count(),
+                "text": doc.full_text,
+            }));
+            return Ok(());
+        }
         if let Some(p) = &out_path {
-            write_ocr_output(p, doc.full_text.as_bytes())?;
+            // The journal publishes with no-clobber while holding its lock.
+            if page_journal.is_none() { write_ocr_output(p, doc.full_text.as_bytes())?; }
             return Ok(());
         }
         return match global_fmt {
@@ -4614,7 +4677,10 @@ async fn cmd_index_async(
                     (path, result)
                 }
             })).buffered(jobs);
-            let (ready_tx, mut ready_rx) = tokio::sync::mpsc::channel(jobs);
+            // Room for a whole commit batch, so preparation keeps running
+            // while the previous batch commits instead of stalling after a
+            // few files. The batch byte cap still bounds memory.
+            let (ready_tx, mut ready_rx) = tokio::sync::mpsc::channel(jobs.max(usize::from(text_batch_size)));
             let preparation = tokio::spawn(async move {
                 futures::pin_mut!(prepared);
                 while let Some(item) = prepared.next().await {
@@ -13911,6 +13977,18 @@ mod ocr_shared_cli_tests {
             assert_eq!(language.as_deref(), Some("deu"));
             assert!(cpu_pixel_budget);
         }
+    }
+
+    #[test]
+    fn page_journal_is_an_explicit_streaming_option() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let args = ["crispsorter", "ocr", "scan.tiff", "--page-journal", "job"];
+            assert!(Cli::try_parse_from(args).is_err());
+            let cli = Cli::try_parse_from(args.into_iter().chain(["--stream-pages"])).unwrap();
+            let Command::Ocr { page_journal, stream_pages, .. } = cli.command else { panic!("expected OCR"); };
+            assert!(stream_pages);
+            assert_eq!(page_journal.as_deref(), Some(std::path::Path::new("job")));
+        }).unwrap().join().unwrap();
     }
 
     #[test]

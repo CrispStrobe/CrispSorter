@@ -52,11 +52,13 @@ class DesktopPackages(unittest.TestCase):
         mac['name']=mac['name'].replace('.dmg','-unsigned.dmg')
         with self.assertRaises(ValueError):self.run_check(extra=('--allow-unsigned-windows',))
 
-    def test_successful_required_jobs_and_signing_remain_mandatory(self):
+    def test_failed_platforms_do_not_block_publishing_but_signing_stays_mandatory(self):
         text=(Path(__file__).resolve().parents[1]/'.github/workflows/release.yml').read_text()
-        publish=text.split('\n  publish:',1)[1]
+        publish=text.split('\n  publish:',1)[1].split('\n  refresh-public-release:',1)[0]
+        self.assertIn("!cancelled() && needs.release-draft-preflight.result == 'success'",publish)
+        self.assertIn("CRISPSORTER_ALLOW_PARTIAL_RELEASE: 'true'",publish)
         for job in ['release-required','release-android','release-ios']:
-            self.assertIn('needs.'+job+".result == 'success'",publish)
+            self.assertNotIn('needs.'+job+".result == 'success'",publish)
         self.assertIn('CRISPSORTER_REQUIRE_DESKTOP_SIGNING=1',text)
         self.assertIn('codesign --verify --deep --strict',text)
         self.assertIn('python scripts/sign_android_apk.py',text)
@@ -74,8 +76,30 @@ class DesktopPackages(unittest.TestCase):
         script=(root/'scripts/publish_release_draft.sh').read_text()
         for gate in ['check_desktop_release_assets.py','check_mobile_release_assets.py','isDraft','SHA256SUMS.txt']:
             self.assertIn(gate,script)
-        # Tag pushes only skip Windows signing through the explicit repository variable.
-        self.assertIn("github.event_name == 'push' && vars.CRISPSORTER_ALLOW_UNSIGNED_WINDOWS == 'true'",text)
+        # Windows signing is only skipped through the explicit input or repository variable.
+        self.assertIn("vars.CRISPSORTER_ALLOW_UNSIGNED_WINDOWS == 'true'",text)
+        # A partial release still needs one verified package and lists what is missing.
+        self.assertIn('No verified package exists',script)
+        self.assertIn('release_notes_status.py',script)
+
+    def test_partial_release_verifies_present_packages_and_reports_missing(self):
+        deb=f'CrispSorter_{fixtures.VERSION}_amd64.deb'
+        self.draft.assets=[a for a in self.draft.assets if a['name']!=deb]
+        with self.assertRaises(ValueError):self.run_check()
+        report=self.root/'report.txt'
+        self.run_check(extra=('--allow-missing','--report',str(report)))
+        lines=report.read_text().splitlines()
+        self.assertIn('missing '+deb,lines)
+        self.assertIn(f'present CrispSorter_{fixtures.VERSION}_aarch64.dmg',lines)
+        # Partial never admits an unsigned or unexpected package.
+        mac=next(a for a in self.draft.assets if a['name'].endswith('.dmg'))
+        mac['name']=mac['name'].replace('.dmg','-unsigned.dmg')
+        with self.assertRaises(ValueError):self.run_check(extra=('--allow-missing',))
+
+    def test_published_release_is_only_reverified_on_request(self):
+        self.draft.draft=False
+        with self.assertRaises(ValueError):self.run_check()
+        self.run_check(extra=('--allow-public',))
 
 
 if __name__=='__main__':unittest.main()

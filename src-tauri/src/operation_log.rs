@@ -50,7 +50,7 @@ fn language(value: &str) -> bool {
 
 fn mode(value: &str) -> bool {
     if ["detailed", "review", "document", "read", "write", "download", "upload", "stream", "grid", "extract", "native_text", "ocr", "metadata", "skip"].contains(&value) { return true; }
-    identifier(value) && ["version", "doctor", "catalog", "index", "batch", "chat", "images", "sync", "ocr", "kie", "table", "math-ocr", "zone", "pdf", "docx", "convert", "search", "watch", "drives", "secrets", "intended-purpose", "models", "manpage", "completion", "help"]
+    identifier(value) && ["version", "doctor", "catalog", "index", "batch", "chat", "images", "sync", "ocr", "ocr-batch-worker", "kie", "table", "math-ocr", "zone", "pdf", "docx", "convert", "search", "watch", "drives", "secrets", "intended-purpose", "models", "manpage", "completion", "help"]
         .contains(&value.split('.').next().unwrap_or_default())
 }
 
@@ -76,7 +76,7 @@ pub fn safe_context(value: Value) -> Map<String, Value> {
         "format" => value.as_str().is_some_and(|s| ["text", "txt", "markdown", "md", "html", "json", "csv", "pdf", "pdfa", "hocr", "alto", "docx", "xlsx"].contains(&s)),
         "surface" => value.as_str().is_some_and(|s| ["gui", "cli", "background", "worker", "native", "browser"].contains(&s)),
         "backend" | "protocol" => value.as_str().is_some_and(|s| ["native", "browser", "local", "remote", "smb", "webdav", "s3", "filen", "internxt", "google_drive", "onedrive", "cloud_backup", "memory", "sftp"].contains(&s)),
-        "kind" => value.as_str().is_some_and(|s| ["image", "pdf", "archive", "mail", "presentation", "document", "table", "fields", "formula", "checkbox", "text", "copy", "move", "script"].contains(&s)),
+        "kind" => value.as_str().is_some_and(|s| ["image", "pdf", "archive", "mail", "presentation", "office", "document", "table", "fields", "formula", "checkbox", "text", "copy", "move", "script"].contains(&s)),
         "mode" => value.as_str().is_some_and(mode),
         "model_kind" => value.as_str().is_some_and(|s| ["registry", "custom", "default"].contains(&s)),
         "status" => value.as_str().is_some_and(|s| ["pending", "running", "paused", "done", "error", "in_progress", "skipped"].contains(&s)),

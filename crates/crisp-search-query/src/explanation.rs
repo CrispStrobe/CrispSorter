@@ -358,14 +358,7 @@ impl Context<'_> {
                             "term",
                         )
                     }
-                    pattern => (
-                        self.pattern_spans(&pattern)?,
-                        if matches!(pattern, WordPattern::Fuzzy(_, _)) {
-                            "fuzzy"
-                        } else {
-                            "wildcard"
-                        },
-                    ),
+                    pattern => (self.pattern_spans(&pattern)?, pattern.kind()),
                 };
                 Ok((positions, kind))
             }
@@ -411,10 +404,11 @@ impl Context<'_> {
             ),
             _ => None,
         };
+        let matcher = pattern.term_matcher()?;
         Ok(self.tokens.iter().enumerate().filter(|(_,token)| match pattern {
             WordPattern::Wildcard(pattern) => wildcard_matches(pattern,&token.text),
             WordPattern::Fuzzy(_,distance) => matches!(dfa.as_ref().unwrap().eval(token.text.as_bytes()), Distance::Exact(n) if n <= *distance),
-            _ => unreachable!(),
+            _ => matcher(&token.text),
         }).map(|(index,_)|(index,index)).collect())
     }
 

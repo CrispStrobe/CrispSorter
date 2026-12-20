@@ -24,7 +24,9 @@ mod tests {
         let mut out = Vec::new();
         let mut stack = vec![dir];
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
@@ -58,7 +60,9 @@ mod tests {
         let mut out = rust_sources_except_self();
         out.extend(rust_sources_in(root.join("crisp-index-server/src")));
         out.extend(rust_sources_in(root.join("crisp-index-protocol/src")));
-        let Ok(entries) = std::fs::read_dir(root.join("crates")) else { return out };
+        let Ok(entries) = std::fs::read_dir(root.join("crates")) else {
+            return out;
+        };
         for entry in entries.flatten() {
             if entry.path().is_dir() {
                 out.extend(rust_sources_in(entry.path().join("src")));
@@ -84,7 +88,9 @@ mod tests {
     fn tts_never_bypasses_the_synthetic_audio_watermark() {
         let mut offenders = Vec::new();
         for path in workspace_rust_sources() {
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             for needle in ["synthesize_raw", "accept_marking_responsibility"] {
                 if text.contains(needle) {
                     offenders.push(format!("{}: {needle}", path.display()));
@@ -135,7 +141,9 @@ mod tests {
         );
 
         for path in &workflows {
-            let Ok(text) = std::fs::read_to_string(path) else { continue };
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
             for (n, line) in text.lines().enumerate() {
                 // The feature is *described* in comments on purpose; only an
@@ -183,7 +191,9 @@ mod tests {
     fn no_inferred_biometric_attribute_is_ever_read() {
         let mut offenders = Vec::new();
         for path in rust_sources_except_self() {
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             for needle in ["estimated_age", "estimated_gender"] {
                 if text.contains(needle) {
                     offenders.push(format!("{}: {needle}", path.display()));
@@ -237,21 +247,39 @@ mod tests {
         // dead code in every shipped artifact and were deleted rather than
         // kept as an unreachable fallback. There is no longer a spawn to
         // gate, which is a stronger guarantee than gating one.
-        let gated: [(&str, &str); 8] = [
-            ("lib.rs", "mod no_sidecars — HTTP client without the launcher"),
-            ("tts/mod.rs", "CrispASR synthesis, watermarked, played by the webview"),
+        let gated: [(&str, &str); 9] = [
+            (
+                "lib.rs",
+                "mod no_sidecars — HTTP client without the launcher",
+            ),
+            (
+                "tts/mod.rs",
+                "CrispASR synthesis, watermarked, played by the webview",
+            ),
             ("extractors/ocr.rs", "CrispEmbed / PaddleOCR / ocrs tiers"),
-            ("extractors/ocr_worker.rs", "CPU pixel-budget profile unavailable without sidecars"),
-            ("ocr_word_evidence.rs", "explicit System Tesseract adapter unavailable without sidecars"),
+            (
+                "extractors/ocr_worker.rs",
+                "CPU pixel-budget profile unavailable without sidecars",
+            ),
+            (
+                "ocr_word_evidence.rs",
+                "explicit System Tesseract adapter unavailable without sidecars",
+            ),
             ("audio/ffmpeg_fallback.rs", "the glint decode tier"),
             ("volume/mod.rs", "getattrlist(2) / getfsstat(2) on macOS"),
+            (
+                "cli/ocr_paddle_process.rs",
+                "isolated Paddle worker unavailable without sidecars",
+            ),
             ("platform_share.rs", "NSWorkspace via Launch Services"),
         ];
 
         let mut offenders = Vec::new();
         let mut seen_gated = Vec::new();
         for path in rust_sources_except_self() {
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             if !text.contains("Command::new") {
                 continue;
             }
@@ -328,7 +356,9 @@ mod tests {
         );
 
         for path in &workflows {
-            let Ok(text) = std::fs::read_to_string(path) else { continue };
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
             for (n, line) in text.lines().enumerate() {
                 let enables = line.contains("--features") || line.contains("tauri_args");
@@ -450,7 +480,9 @@ mod tests {
         );
 
         for path in &workflows {
-            let Ok(text) = std::fs::read_to_string(path) else { continue };
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
             for (n, line) in text.lines().enumerate() {
                 let enables = line.contains("--features") || line.contains("tauri_args");
@@ -578,7 +610,9 @@ mod tests {
     #[test]
     fn licence_consent_never_becomes_a_native_blanket() {
         for path in workspace_rust_sources() {
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             for (n, line) in text.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or("");
                 assert!(
@@ -628,11 +662,23 @@ mod tests {
         let start = settings
             .find("async function downloadRegistryModel")
             .expect("downloadRegistryModel moved; re-point this guard");
-        let end = start + settings[start..].find("function selectRegistryModel").expect("end marker");
+        let end = start
+            + settings[start..]
+                .find("function selectRegistryModel")
+                .expect("end marker");
         let body = &settings[start..end];
-        assert!(body.contains("buildLicenseConsentDialog("), "dialog must be built per model");
-        assert!(body.contains("'embedder_model_license_info'"), "dialog must use the model's real licence info");
-        assert!(!body.contains("non_commercial_confirm"), "the Jina-specific text must not be the generic dialog");
+        assert!(
+            body.contains("buildLicenseConsentDialog("),
+            "dialog must be built per model"
+        );
+        assert!(
+            body.contains("'embedder_model_license_info'"),
+            "dialog must use the model's real licence info"
+        );
+        assert!(
+            !body.contains("non_commercial_confirm"),
+            "the Jina-specific text must not be the generic dialog"
+        );
 
         let i18n = std::fs::read_to_string(root.join("src/lib/i18n.svelte.ts")).expect("read i18n");
         let confirms: Vec<&str> = i18n
@@ -641,7 +687,10 @@ mod tests {
             .collect();
         assert_eq!(confirms.len(), 2, "EN and DE both carry the generic text");
         for line in confirms {
-            assert!(line.contains("{model}") && line.contains("{license}"), "{line}");
+            assert!(
+                line.contains("{model}") && line.contains("{license}"),
+                "{line}"
+            );
             assert!(!line.to_ascii_lowercase().contains("jina"), "{line}");
         }
     }
@@ -655,7 +704,9 @@ mod tests {
         let mut out = Vec::new();
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
@@ -710,7 +761,9 @@ mod tests {
     fn every_generative_frontend_surface_discloses_and_gates() {
         let mut offenders = Vec::new();
         for path in svelte_sources() {
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             let calls: Vec<&str> = GENERATIVE_CALLS
                 .iter()
                 .copied()
@@ -760,7 +813,9 @@ mod tests {
     fn generated_images_are_taken_from_the_marked_copy() {
         let mut offenders = Vec::new();
         for path in svelte_sources() {
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             if !text.contains(".generateImage(") {
                 continue;
             }
@@ -932,7 +987,9 @@ mod tests {
         let mut stack = vec![root];
         let mut scanned = 0usize;
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
@@ -948,13 +1005,18 @@ mod tests {
                     continue;
                 }
                 scanned += 1;
-                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
                 if text.contains("llmClient.query(") && !reviewed.contains(&name) {
                     offenders.push(path.display().to_string());
                 }
             }
         }
-        assert!(scanned > 5, "the .ts scan found {scanned} files — too few to be real");
+        assert!(
+            scanned > 5,
+            "the .ts scan found {scanned} files — too few to be real"
+        );
         assert!(
             offenders.is_empty(),
             "a module generates text and no audit has said where that output is \

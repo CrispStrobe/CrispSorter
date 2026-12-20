@@ -6,6 +6,12 @@
 //! the left operand before the right, with at most N intervening indexed words.
 //! Proximity operands support words, exact phrases, and OR alternatives. An
 //! unsupported shape is an error; it is never silently changed into an AND.
+//!
+//! Word operators: `pre*`/`te?t` wildcards, `word~`/`word~2` fuzzy matching,
+//! `word$` German/English stemming, `#word` sound-alike (Kölner Phonetik),
+//! `12~~24` whole-number ranges, `/regex/` over indexed words, and a trailing
+//! `^N` weight (for example `invoice^3`). Expanding operators visit a bounded
+//! part of the term dictionary and fail visibly when a pattern is too broad.
 pub mod explanation;
 pub mod query_plan;
 pub mod synonyms;
@@ -32,6 +38,10 @@ const MAX_DEPTH: usize = 32;
 const MAX_DISTANCE: u32 = 1024;
 const MAX_EXPANDED_TERMS: usize = 128;
 const MAX_DICTIONARY_VISITS: usize = 100_000;
+/// Sound-alike codes cannot use a word prefix, so they may visit more terms.
+const MAX_PHONETIC_VISITS: usize = 1_000_000;
+const MAX_REGEX_BYTES: usize = 256;
+const MAX_BOOST: f32 = 100.0;
 
 /// The same analyzer must be used on both sides of the index boundary.
 /// Accent folding keeps non-Latin scripts intact; transliteration does not.
@@ -154,6 +164,31 @@ fn lex(input: &str) -> Result<Vec<Token>> {
             '(' => Kind::LParen,
             ')' => Kind::RParen,
             ':' => bail!("A field name is required before ':' at byte {}.", start + 1),
+            // A regular expression may contain any character except an
+            // unescaped '/', including parentheses, quotes and spaces.
+            '/' => {
+                let mut value = String::from('/');
+                let mut closed = false;
+                while let Some((_, ch)) = chars.next() {
+                    value.push(ch);
+                    if ch == '\\' {
+                        if let Some((_, escaped)) = chars.next() { value.push(escaped); }
+                    } else if ch == '/' {
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    bail!("Unclosed regular expression at byte {}. End it with '/'.", start + 1);
+                }
+                // An optional weight follows the closing slash: /colou?r/^2
+                while let Some(&(_, next)) = chars.peek() {
+                    if next.is_whitespace() || matches!(next, '(' | ')' | '"' | ':') { break; }
+                    chars.next();
+                    value.push(next);
+                }
+                Kind::Word(value)
+            }
             '"' => {
                 let mut value = String::new();
                 let mut closed = false;
@@ -440,7 +475,7 @@ pub fn has_explicit_syntax(query: &str) -> Result<bool> {
     };
     parse_query(query, &fields)?;
     Ok(lex(query)?.iter().any(|token| match &token.kind {
-        Kind::Word(word) => word.contains(['*', '?', '~']),
+        Kind::Word(word) => word.contains(['*', '?', '~', '$', '^']) || word.starts_with(['#', '/']),
         Kind::End => false,
         _ => true,
     }))
@@ -548,11 +583,12 @@ fn compile(
                 return Ok(Box::new(AllQuery));
             }
             let pattern = WordPattern::parse(word)?;
+            let (_, weight) = split_boost(word)?;
             let queries = targets(fields, scope)
                 .into_iter()
-                .map(|(field, boost)| Ok(boosted(pattern.query(field)?, boost)))
+                .map(|(field, boost)| Ok(boosted(pattern.query(field, searcher, budget)?, boost)))
                 .collect::<Result<_>>()?;
-            Ok(union(queries))
+            Ok(boosted(union(queries), weight))
         }
         Expr::Phrase(text) => {
             let words = analyzed_tokens(text);
@@ -599,9 +635,153 @@ enum WordPattern {
     Exact(Vec<(usize, String)>),
     Wildcard(String),
     Fuzzy(String, u8),
+    /// German and English Snowball stems of the folded query word.
+    Stem { word: String, german: String, english: String },
+    /// Kölner Phonetik code; matches indexed words that sound alike.
+    Phonetic(String),
+    /// Inclusive whole-number range over indexed digit-only words.
+    NumberRange(u64, u64),
+    /// Anchored regular expression over complete indexed (lowercased, folded) words.
+    Regex(String),
 }
+
+/// Split an optional trailing `^N` weight from a word. Regular expressions
+/// carry their weight after the closing slash, so `/^a/` keeps its anchor.
+fn split_boost(word: &str) -> Result<(&str, f32)> {
+    let split = if word.starts_with('/') {
+        let close = word[1..].rfind('/').map(|at| at + 1).unwrap_or(0);
+        let tail = &word[close + 1..];
+        if tail.is_empty() { return Ok((word, 1.0)); }
+        match tail.strip_prefix('^') {
+            Some(weight) => (&word[..=close], weight),
+            None => bail!("Only a weight such as ^2 may follow a regular expression."),
+        }
+    } else {
+        match word.rsplit_once('^') {
+            Some((base, weight)) => (base, weight),
+            None => return Ok((word, 1.0)),
+        }
+    };
+    let weight: f32 = split.1.parse().map_err(|_| anyhow!("A weight must be a number, for example {}^2.", split.0))?;
+    if split.0.is_empty() || !weight.is_finite() || weight <= 0.0 || weight > MAX_BOOST {
+        bail!("A weight must be greater than 0 and at most {MAX_BOOST}, for example invoice^3.");
+    }
+    Ok((split.0, weight))
+}
+
+fn single_token(text: &str, operator: &str) -> Result<String> {
+    let tokens = simple_tokenize(text);
+    if tokens.len() != 1 {
+        bail!("{operator} applies to one indexed word.");
+    }
+    Ok(tokens[0].clone())
+}
+
+fn stemmers() -> &'static (rust_stemmers::Stemmer, rust_stemmers::Stemmer) {
+    static STEMMERS: std::sync::OnceLock<(rust_stemmers::Stemmer, rust_stemmers::Stemmer)> = std::sync::OnceLock::new();
+    STEMMERS.get_or_init(|| (
+        rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::German),
+        rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English),
+    ))
+}
+
+/// Kölner Phonetik over a folded, lowercased word. Non-letters are ignored.
+pub fn cologne_phonetic(word: &str) -> String {
+    let letters: Vec<char> = word.chars().filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_lowercase()).collect();
+    let mut raw = String::new();
+    for (i, &c) in letters.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|p| letters[p]);
+        let next = letters.get(i + 1).copied();
+        let code = match c {
+            'a' | 'e' | 'i' | 'j' | 'o' | 'u' | 'y' => "0",
+            'h' => "",
+            'b' => "1",
+            'p' => if next == Some('h') { "3" } else { "1" },
+            'd' | 't' => if matches!(next, Some('c' | 's' | 'z')) { "8" } else { "2" },
+            'f' | 'v' | 'w' => "3",
+            'g' | 'k' | 'q' => "4",
+            'c' if i == 0 => if matches!(next, Some('a' | 'h' | 'k' | 'l' | 'o' | 'q' | 'r' | 'u' | 'x')) { "4" } else { "8" },
+            'c' => if matches!(prev, Some('s' | 'z')) { "8" }
+                else if matches!(next, Some('a' | 'h' | 'k' | 'o' | 'q' | 'u' | 'x')) { "4" } else { "8" },
+            'x' => if matches!(prev, Some('c' | 'k' | 'q')) { "8" } else { "48" },
+            'l' => "5",
+            'm' | 'n' => "6",
+            'r' => "7",
+            's' | 'z' => "8",
+            _ => "",
+        };
+        raw.push_str(code);
+    }
+    let mut code = String::new();
+    for c in raw.chars() {
+        if code.ends_with(c) { continue; }
+        code.push(c);
+    }
+    let mut chars = code.chars();
+    let first = chars.next().map(String::from).unwrap_or_default();
+    first + &chars.filter(|c| *c != '0').collect::<String>()
+}
+
+/// Initial letters whose words can start with the given phonetic digit.
+fn phonetic_initials(code: &str) -> Vec<char> {
+    let Some(first) = code.chars().next() else { return Vec::new() };
+    ('a'..='z').filter(|letter| {
+        let possible: &[char] = match letter {
+            'a' | 'e' | 'i' | 'j' | 'o' | 'u' | 'y' => &['0'],
+            'b' => &['1'], 'p' => &['1', '3'], 'd' | 't' => &['2', '8'], 'f' | 'v' | 'w' => &['3'],
+            'g' | 'k' | 'q' | 'x' => &['4'], 'c' => &['4', '8'], 'l' => &['5'], 'm' | 'n' => &['6'],
+            'r' => &['7'], 's' | 'z' => &['8'],
+            // A leading h is silent, so any code may follow it.
+            _ => return true,
+        };
+        possible.contains(&first)
+    }).collect()
+}
+
 impl WordPattern {
     fn parse(word: &str) -> Result<Self> {
+        let (word, _) = split_boost(word)?;
+        if let Some(body) = word.strip_prefix('/') {
+            let pattern = body.strip_suffix('/').unwrap_or(body);
+            if pattern.is_empty() || pattern.len() > MAX_REGEX_BYTES {
+                bail!("A regular expression needs 1 to {MAX_REGEX_BYTES} bytes between slashes.");
+            }
+            regex::Regex::new(&format!("^(?:{pattern})$"))
+                .map_err(|error| anyhow!("Invalid regular expression: {error}"))?;
+            return Ok(Self::Regex(pattern.to_owned()));
+        }
+        if let Some(rest) = word.strip_prefix('#') {
+            let token = single_token(rest, "Sound-alike search (#word)")?;
+            let code = cologne_phonetic(&token);
+            if code.len() < 2 || !token.chars().all(|c| c.is_ascii_alphabetic()) {
+                bail!("Sound-alike search (#word) needs a Latin-script word with at least two sounding letters.");
+            }
+            return Ok(Self::Phonetic(code));
+        }
+        if let Some(rest) = word.strip_suffix('$') {
+            let token = single_token(rest, "Stemming (word$)")?;
+            if token.chars().count() < 3 {
+                bail!("Stemming (word$) needs a word of at least three letters.");
+            }
+            let (german, english) = stemmers();
+            return Ok(Self::Stem {
+                german: german.stem(&token).into_owned(),
+                english: english.stem(&token).into_owned(),
+                word: token,
+            });
+        }
+        if let Some((low, high)) = word.split_once("~~") {
+            let bound = |text: &str| -> Result<u64> {
+                if text.is_empty() || text.len() > 18 || !text.bytes().all(|b| b.is_ascii_digit()) {
+                    bail!("A number range uses whole numbers, for example 1990~~2005.");
+                }
+                Ok(text.parse()?)
+            };
+            let (low, high) = (bound(low)?, bound(high)?);
+            if low > high { bail!("A number range must start with the smaller number."); }
+            return Ok(Self::NumberRange(low, high));
+        }
         if let Some((base, suffix)) = word.rsplit_once('~') {
             if base.is_empty() || base.contains(['*', '?', '~']) {
                 bail!("Fuzzy matching needs one plain word followed by ~, ~1, or ~2.");
@@ -642,7 +822,64 @@ impl WordPattern {
         }
         Ok(Self::Exact(tokens))
     }
-    fn query(&self, field: Field) -> Result<Box<dyn Query>> {
+
+    /// Display name for query evidence.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Exact(_) => "term",
+            Self::Wildcard(_) => "wildcard",
+            Self::Fuzzy(_, _) => "fuzzy",
+            Self::Stem { .. } => "stem",
+            Self::Phonetic(_) => "sound-alike",
+            Self::NumberRange(_, _) => "number range",
+            Self::Regex(_) => "regex",
+        }
+    }
+
+    /// Whether one indexed word satisfies an expanding pattern.
+    fn term_matcher(&self) -> Result<Box<dyn Fn(&str) -> bool + '_>> {
+        Ok(match self {
+            Self::Exact(tokens) => Box::new(move |text| tokens.iter().any(|(_, token)| token == text)),
+            Self::Wildcard(pattern) => Box::new(move |text| wildcard_matches(pattern, text)),
+            Self::Fuzzy(term, distance) => Box::new(move |text| edit_distance(term, text, *distance as usize) <= *distance as usize),
+            Self::Stem { german, english, .. } => Box::new(move |text| {
+                let (de, en) = stemmers();
+                de.stem(text) == german.as_str() || en.stem(text) == english.as_str()
+            }),
+            Self::Phonetic(code) => Box::new(move |text| text.bytes().all(|b| b.is_ascii_alphabetic()) && cologne_phonetic(text) == *code),
+            Self::NumberRange(low, high) => Box::new(move |text| {
+                text.len() <= 18 && !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+                    && text.parse::<u64>().is_ok_and(|value| (*low..=*high).contains(&value))
+            }),
+            Self::Regex(pattern) => {
+                let regex = regex::Regex::new(&format!("^(?:{pattern})$"))?;
+                Box::new(move |text| regex.is_match(text))
+            }
+        })
+    }
+
+    /// Dictionary ranges `[start, end)` that can contain matching words, and the visit limit.
+    fn scan_ranges(&self) -> (Vec<(String, Option<String>)>, usize) {
+        let prefix = |prefix: String| { let end = prefix_end(&prefix); (prefix, end) };
+        match self {
+            Self::Wildcard(text) => (vec![prefix(text.chars().take_while(|c| *c != '*' && *c != '?').collect())], MAX_DICTIONARY_VISITS),
+            Self::Stem { word, german, english } => {
+                // Stems may rewrite the last letter of the surface form
+                // (happy -> happi), so scan one letter before the prefix the
+                // query and both stems share.
+                let mut common: String = [german.as_str(), english.as_str()].iter().fold(word.clone(), |acc, stem| {
+                    acc.chars().zip(stem.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a).collect()
+                });
+                if common.chars().count() > 2 { common.pop(); }
+                (vec![prefix(common)], MAX_DICTIONARY_VISITS)
+            }
+            Self::Phonetic(code) => (phonetic_initials(code).into_iter().map(|c| prefix(c.to_string())).collect(), MAX_PHONETIC_VISITS),
+            Self::NumberRange(_, _) => (vec![("0".into(), Some(":".into()))], MAX_DICTIONARY_VISITS),
+            Self::Exact(_) | Self::Fuzzy(_, _) | Self::Regex(_) => (vec![(String::new(), None)], MAX_DICTIONARY_VISITS),
+        }
+    }
+
+    fn query(&self, field: Field, searcher: &Searcher, budget: &mut ExpansionBudget) -> Result<Box<dyn Query>> {
         Ok(match self {
             Self::Exact(tokens) => intersection(
                 tokens
@@ -664,8 +901,62 @@ impl WordPattern {
                 *distance,
                 true,
             )),
+            Self::Regex(pattern) => Box::new(
+                RegexQuery::from_pattern(pattern, field)
+                    .map_err(|e| anyhow!("Invalid regular expression: {e}"))?,
+            ),
+            Self::Stem { .. } | Self::Phonetic(_) | Self::NumberRange(_, _) => union(
+                expand_terms(self, field, searcher, budget)?
+                    .into_iter()
+                    .map(|text| Box::new(TermQuery::new(
+                        Term::from_field_text(field, &text),
+                        IndexRecordOption::WithFreqsAndPositions,
+                    )) as Box<dyn Query>)
+                    .collect(),
+            ),
         })
     }
+}
+
+/// The smallest string greater than every string starting with `prefix`.
+fn prefix_end(prefix: &str) -> Option<String> {
+    let mut bytes = prefix.as_bytes().to_vec();
+    while let Some(last) = bytes.pop() {
+        if last < 0xff {
+            bytes.push(last + 1);
+            return String::from_utf8(bytes).ok();
+        }
+    }
+    None
+}
+
+/// Indexed words of `field` that satisfy an expanding pattern, across segments.
+fn expand_terms(pattern: &WordPattern, field: Field, searcher: &Searcher, budget: &mut ExpansionBudget) -> Result<BTreeSet<String>> {
+    let matcher = pattern.term_matcher()?;
+    let (ranges, limit) = pattern.scan_ranges();
+    let mut terms = BTreeSet::new();
+    for segment in searcher.segment_readers() {
+        let index = segment.inverted_index(field)?;
+        for (start, end) in &ranges {
+            let mut range = index.terms().range().ge(start.as_bytes());
+            if let Some(end) = end { range = range.lt(end.as_bytes()); }
+            let mut stream = range.into_stream()?;
+            while stream.advance() {
+                budget.visited += 1;
+                if budget.visited > limit {
+                    bail!("The {} pattern examined too many indexed words. Use a longer prefix, an exact term, or a field.", pattern.kind());
+                }
+                let Ok(text) = std::str::from_utf8(stream.key()) else { continue };
+                if matcher(text) && terms.insert(text.to_owned()) {
+                    budget.expanded += 1;
+                    if budget.expanded > MAX_EXPANDED_TERMS {
+                        bail!("The {} pattern matches too many words (maximum {MAX_EXPANDED_TERMS}). Narrow the pattern or field.", pattern.kind());
+                    }
+                }
+            }
+        }
+    }
+    Ok(terms)
 }
 
 fn wildcard_to_regex(pattern: &str) -> String {
@@ -741,47 +1032,10 @@ fn proximity_sequences(
         Expr::Phrase(text) => Ok(vec![terms_for(field, &analyzed_tokens(text))]),
         Expr::Word(word) => match WordPattern::parse(word)? {
             WordPattern::Exact(tokens) => Ok(vec![terms_for(field, &tokens)]),
-            pattern => {
-                let prefix: String = match &pattern {
-                    WordPattern::Wildcard(text) => text
-                        .chars()
-                        .take_while(|ch| *ch != '*' && *ch != '?')
-                        .collect(),
-                    _ => String::new(),
-                };
-                let mut terms = BTreeSet::new();
-                for segment in searcher.segment_readers() {
-                    let index = segment.inverted_index(field)?;
-                    let mut stream = index.terms().range().ge(prefix.as_bytes()).into_stream()?;
-                    while stream.advance() {
-                        let text = std::str::from_utf8(stream.key())?;
-                        if !text.starts_with(&prefix) {
-                            break;
-                        }
-                        budget.visited += 1;
-                        if budget.visited > MAX_DICTIONARY_VISITS {
-                            bail!("Proximity expansion examined too many indexed words. Use a longer wildcard prefix or an exact term.");
-                        }
-                        let matches = match &pattern {
-                            WordPattern::Wildcard(pattern) => wildcard_matches(pattern, text),
-                            WordPattern::Fuzzy(term, distance) => {
-                                edit_distance(term, text, *distance as usize) <= *distance as usize
-                            }
-                            _ => unreachable!(),
-                        };
-                        if matches && terms.insert(text.to_owned()) {
-                            budget.expanded += 1;
-                            if budget.expanded > MAX_EXPANDED_TERMS {
-                                bail!("Proximity expansion matches too many words (maximum {MAX_EXPANDED_TERMS}). Narrow the pattern or field.");
-                            }
-                        }
-                    }
-                }
-                Ok(terms
-                    .into_iter()
-                    .map(|text| vec![(0, Term::from_field_text(field, &text))])
-                    .collect())
-            }
+            pattern => Ok(expand_terms(&pattern, field, searcher, budget)?
+                .into_iter()
+                .map(|text| vec![(0, Term::from_field_text(field, &text))])
+                .collect()),
         },
         _ => unreachable!("validated before expansion"),
     }
@@ -1082,5 +1336,104 @@ mod ranking_tests {
         assert!(hits[0].0 > hits[1].0);
         assert_eq!(hits[0].1.doc_id, 0);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod operator_tests {
+    use super::*;
+    use tantivy::collector::{Count, TopDocs};
+    use tantivy::schema::{Schema, TextFieldIndexing, TextOptions};
+    use tantivy::{doc, Index, TantivyDocument};
+
+    fn fixture(bodies: &[&str]) -> (Index, SearchFields) {
+        let mut schema = Schema::builder();
+        let options = TextOptions::default().set_indexing_options(
+            TextFieldIndexing::default().set_tokenizer("crisp").set_index_option(IndexRecordOption::WithFreqsAndPositions));
+        let title = schema.add_text_field("title", options.clone());
+        let headings = schema.add_text_field("headings", options.clone());
+        let body = schema.add_text_field("body", options);
+        let index = Index::create_in_ram(schema.build());
+        index.tokenizers().register("crisp", text_analyzer());
+        let mut writer = index.writer::<TantivyDocument>(15_000_000).unwrap();
+        for text in bodies { writer.add_document(doc!(body => *text)).unwrap(); }
+        writer.commit().unwrap();
+        (index, SearchFields { title, headings, body, body_translated: None })
+    }
+
+    fn hits(bodies: &[&str], query: &str) -> Vec<u32> {
+        let (index, fields) = fixture(bodies);
+        let searcher = index.reader().unwrap().searcher();
+        let query = translate(query, &searcher, &fields).unwrap();
+        let mut docs: Vec<u32> = searcher.search(&query, &TopDocs::with_limit(100)).unwrap()
+            .into_iter().map(|(_, address)| address.doc_id).collect();
+        docs.sort_unstable();
+        docs
+    }
+
+    #[test]
+    fn stemming_matches_german_and_english_inflections() {
+        let docs = ["Die Häuser am See", "Ein Haus im Wald", "The houses were sold", "A happy ending", "Happiness matters", "Hausmeister"];
+        assert_eq!(hits(&docs, "haus$"), vec![0, 1]);
+        assert_eq!(hits(&docs, "house$"), vec![2]);
+        // Both forms stem to "happi", whichever one is searched.
+        assert_eq!(hits(&docs, "happiness$"), vec![3, 4]);
+        assert_eq!(hits(&docs, "happy$"), vec![3, 4]);
+    }
+
+    #[test]
+    fn sound_alike_names_match_by_cologne_phonetics() {
+        assert_eq!(cologne_phonetic("mueller"), cologne_phonetic("muller"));
+        assert_eq!(cologne_phonetic("meier"), cologne_phonetic("mayer"));
+        assert_eq!(cologne_phonetic("wikipedia"), "3412");
+        assert_eq!(cologne_phonetic("muellerludenscheidt"), "65752682");
+        let docs = ["Herr Meyer kam", "Frau Maier ging", "Familie Mayr", "Herr Becker", "Christoph und Kristof"];
+        assert_eq!(hits(&docs, "#meier"), vec![0, 1, 2]);
+        assert_eq!(hits(&docs, "#kristoph"), vec![4]);
+    }
+
+    #[test]
+    fn number_ranges_cover_whole_numbers_inclusively() {
+        let docs = ["Vertrag von 1989", "Vertrag von 1990", "Bericht 2005", "Bericht 2006", "Seite 42"];
+        assert_eq!(hits(&docs, "1990~~2005"), vec![1, 2]);
+        assert_eq!(hits(&docs, "vertrag AND 1980~~1995"), vec![0, 1]);
+        assert!(WordPattern::parse("2005~~1990").is_err());
+        assert!(WordPattern::parse("a~~5").is_err());
+    }
+
+    #[test]
+    fn regular_expressions_match_complete_indexed_words() {
+        let docs = ["colour scheme", "color scheme", "colors everywhere", "Rechnung R-2024-17"];
+        assert_eq!(hits(&docs, "/colou?r/"), vec![0, 1]);
+        assert_eq!(hits(&docs, "/colou?rs?/ AND scheme"), vec![0, 1]);
+        assert_eq!(hits(&docs, "/20[0-9]{2}/"), vec![3]);
+        // Parentheses and anchors inside slashes are part of the expression.
+        assert_eq!(hits(&docs, "/(colou?r)s/"), vec![2]);
+        assert!(WordPattern::parse("/(unclosed/").is_err());
+        assert!(lex("/never closed").is_err());
+    }
+
+    #[test]
+    fn weights_change_ranking_but_not_the_match_set() {
+        let docs = ["invoice invoice reminder", "reminder reminder invoice"];
+        let (index, fields) = fixture(&docs);
+        let searcher = index.reader().unwrap().searcher();
+        let top = |query: &str| searcher.search(&translate(query, &searcher, &fields).unwrap(), &TopDocs::with_limit(2)).unwrap()[0].1.doc_id;
+        assert_eq!(top("invoice OR reminder^5"), 1);
+        assert_eq!(top("invoice^5 OR reminder"), 0);
+        assert_eq!(searcher.search(&translate("invoice^5 OR reminder", &searcher, &fields).unwrap(), &Count).unwrap(), 2);
+        assert_eq!(split_boost("/^a/^2").unwrap(), ("/^a/", 2.0));
+        assert_eq!(split_boost("/^a/").unwrap(), ("/^a/", 1.0));
+        for bad in ["word^0", "word^x", "word^1000", "^3"] { assert!(split_boost(bad).is_err(), "{bad}"); }
+    }
+
+    #[test]
+    fn new_operators_work_inside_proximity_and_count_as_explicit_syntax() {
+        let docs = ["Herr Meyer unterschrieb den Vertrag 1995", "Meyer kam. Viel später, sehr viel später, Vertrag"];
+        assert_eq!(hits(&docs, "#maier w/3 vertrag$"), vec![0]);
+        assert_eq!(hits(&docs, "vertrag pre/1 1990~~1999"), vec![0]);
+        for query in ["haus$", "#meier", "1~~2", "/a.c/", "invoice^2"] {
+            assert!(has_explicit_syntax(query).unwrap(), "{query}");
+        }
     }
 }

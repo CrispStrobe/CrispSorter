@@ -1,0 +1,107 @@
+name: Resident OCR benchmark tests
+
+on:
+  pull_request:
+    paths:
+      - 'bench/ocr/**'
+      - 'src-tauri/src/cli/ocr_paddle.rs'
+      - 'src-tauri/src/cli/ocr_paddle_process.rs'
+      - 'src-tauri/src/cli/ocr_worker_protocol.rs'
+      - 'src-tauri/src/extractors/image_input.rs'
+      - 'src-tauri/src/extractors/page_source.rs'
+      - '.github/workflows/ocr-resident-bench.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'bench/ocr/**'
+      - 'src-tauri/src/cli/ocr_paddle.rs'
+      - 'src-tauri/src/cli/ocr_paddle_process.rs'
+      - 'src-tauri/src/cli/ocr_worker_protocol.rs'
+      - 'src-tauri/src/extractors/image_input.rs'
+      - 'src-tauri/src/extractors/page_source.rs'
+      - '.github/workflows/ocr-resident-bench.yml'
+  workflow_dispatch:
+    inputs:
+      real_paddle_journal:
+        description: Run the pinned real-model Paddle TIFF journal test
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows-dry-tests:
+    if: inputs.real_paddle_journal != true
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exercise Windows OCR benchmark and pin verification
+        run: python -m unittest discover -s bench/ocr/tests -v
+
+  dry-tests:
+    if: inputs.real_paddle_journal != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise resident worker protocol and benchmark accounting
+        run: python3 -m unittest discover -s bench/ocr/tests -p test_resident.py -v
+      - name: Exercise independent gold class qualification and holdout comparison
+        run: python3 -m unittest discover -s bench/ocr/tests -p test_route_policy.py -v
+
+      - name: Test production Paddle worker, JPEG validation and framing without the desktop dependencies
+        run: cargo test --locked --manifest-path bench/ocr/native/Cargo.toml --features pdf-render
+
+  real-paddle-journal:
+    if: github.event_name == 'workflow_dispatch' && inputs.real_paddle_journal
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CRISPEMBED_PADDLE_BATCH: '1'
+      CRISPEMBED_PP_DOCLAYOUT_V4: '1'
+      CRISPEMBED_PADDLEOCR_VL_MMAP: '1'
+      QWEN2VL_OCR_FORCE_CPU: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: CrispStrobe/CrispEmbed
+          ref: b8ba93a0ea00a81a28223f864f2f62b58e84213d
+          path: embed-source
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the isolated worker and current CrispEmbed shared library
+        run: |
+          cargo build --locked --manifest-path bench/ocr/native/Cargo.toml
+          cmake -S embed-source -B embed-build -DCMAKE_BUILD_TYPE=Release -DCRISPEMBED_NATIVE=OFF
+          cmake --build embed-build --target crispembed-shared --parallel 2
+      - name: Fetch and verify the pinned document models
+        run: |
+          python -m pip install gguf==0.17.1 numpy==2.2.6 Pillow==13.0.0
+          mkdir layout-source
+          base=https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_safetensors/resolve/129c3f7aa406953441d56d443ac6883733d69f24
+          for file in model.safetensors config.json preprocessor_config.json; do
+            curl --fail --silent --show-error --location --retry 3 "$base/$file" --output "layout-source/$file"
+          done
+          python embed-source/models/convert-pp-doclayout-v4-to-gguf.py --source-dir layout-source --runtime --output-dir layout-f32
+          python embed-source/tools/fetch_paddle_batch_model.py paddle-f16.gguf
+      - name: Exercise complete, partial and replayed TIFF journals
+        run: |
+          git -C embed-source rev-parse HEAD
+          git -C embed-source/ggml rev-parse HEAD
+          python bench/ocr/check_paddle_journal.py \
+            --worker bench/ocr/native/target/debug/crispsorter-paddle-worker \
+            --library embed-build/libcrispembed.so \
+            --layout layout-f32/pp-doclayout-v4-f32.gguf --recognizer paddle-f16.gguf \
+            --image embed-source/tests/regression/images/cc0/simple_table.jpg

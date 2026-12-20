@@ -1,6 +1,8 @@
 name: Mounted storage reads
 on:
   push:
+    branches: [main]
+    tags: ['**']
     paths:
       - 'src-tauri/src/drives/mod.rs'
       - 'src-tauri/src/drives/filesystem.rs'
@@ -19,6 +21,7 @@ on:
       - 'scripts/test_mounted_read.sh'
       - '.github/workflows/mounted-storage.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'src-tauri/src/drives/mod.rs'
       - 'src-tauri/src/drives/filesystem.rs'
@@ -41,6 +44,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
 jobs:
   reader:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -48,6 +52,7 @@ jobs:
       - name: Test production reader without Tauri or model dependencies
         run: bash scripts/test_mounted_read.sh
   storage-contract:
+    if: github.event.pull_request.draft != true
     strategy:
       fail-fast: false
       matrix:

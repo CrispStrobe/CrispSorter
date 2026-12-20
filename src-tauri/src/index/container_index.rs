@@ -38,6 +38,7 @@ fn combine(mut root: OccurrencePlan, child: OccurrencePlan) -> OccurrencePlan {
     root.preserved.extend(child.preserved);
     root.identity_map.extend(child.identity_map);
     root.member_roots.extend(child.member_roots);
+    root.append_only &= child.append_only;
     root
 }
 

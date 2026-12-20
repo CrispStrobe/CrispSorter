@@ -5,8 +5,11 @@ name: Dart and Rust provider compatibility
 # truth and fails if the manifest entries and the lock file disagree.
 on:
   push:
+    branches: [main]
+    tags: ['**']
     paths: ['src-tauri/Cargo.toml', 'Cargo.lock', 'scripts/crisp_cloud_rev.py', 'src-tauri/src/drives/**', 'docs/STORAGE_ENGINE_ARCHITECTURE.md', '.github/workflows/provider-conformance.yml']
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['src-tauri/Cargo.toml', 'Cargo.lock', 'scripts/crisp_cloud_rev.py', 'src-tauri/src/drives/**', 'docs/STORAGE_ENGINE_ARCHITECTURE.md', '.github/workflows/provider-conformance.yml']
   workflow_dispatch:
 concurrency:
@@ -14,6 +17,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
 jobs:
   conformance:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -51,6 +55,7 @@ jobs:
             _provider_conformance/conformance/rust/Cargo.lock
           retention-days: 14
   native-unit-tests:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:

@@ -2,6 +2,7 @@ name: Search engine contracts
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'crates/crisp-search-query/**'
       - 'shared/source_identity.rs'
@@ -40,6 +41,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' && (github.event_name == 'push' || github.event_name == 'pull_request') }}
 jobs:
   evaluation-contract:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -48,6 +50,7 @@ jobs:
         run: python3 tests/test_search_evaluation.py -v
 
   query-contract:
+    if: github.event.pull_request.draft != true
     strategy:
       fail-fast: false
       matrix:
@@ -64,6 +67,7 @@ jobs:
         run: cargo test --locked --manifest-path tests/search-contract/Cargo.toml -- --test-threads=2
 
   index-write-contract:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -80,6 +84,7 @@ jobs:
         run: cargo test --locked --manifest-path tests/index-write-contract/Cargo.toml -- --test-threads=2
 
   server-search-contract:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -96,6 +101,7 @@ jobs:
         run: cargo test --locked --manifest-path tests/server-search-contract/Cargo.toml -- --test-threads=2
 
   extraction-contract:
+    if: github.event.pull_request.draft != true
     strategy:
       fail-fast: false
       matrix:
@@ -112,6 +118,7 @@ jobs:
         run: cargo test --locked --manifest-path tests/extraction-contract/Cargo.toml
 
   sevenz-contract:
+    if: github.event.pull_request.draft != true
     strategy:
       fail-fast: false
       matrix:
@@ -128,6 +135,7 @@ jobs:
         run: cargo test --locked --manifest-path tests/sevenz-contract/Cargo.toml --lib
 
   ocr-word-contract:
+    if: github.event.pull_request.draft != true
     strategy:
       fail-fast: false
       matrix:

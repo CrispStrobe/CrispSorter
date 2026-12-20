@@ -23,14 +23,19 @@ class ReleasePlatformSelectors(unittest.TestCase):
             expression=expression.replace('inputs.'+key,repr(value))
         for dependency in ['release-required','release-android','release-ios']:
             expression=expression.replace('needs.'+dependency+'.result',repr('skipped'))
+        # The preflight and a selected single-platform job succeed in this model.
+        expression=expression.replace('needs.release-draft-preflight.result',repr('success'))
+        expression=expression.replace('needs.*.result',repr(['success']))
         expression=' '.join(expression.replace('&&',' and ').replace('||',' or ').split())
         expression=re.sub(r'!(?!=)',' not ',expression)
-        return eval(expression,{'__builtins__':{},'always':lambda:True,'startsWith':lambda value,prefix:value.startswith(prefix)})
+        return eval(expression,{'__builtins__':{},'always':lambda:True,'cancelled':lambda:False,
+                                'contains':lambda haystack,needle:needle in haystack,'fromJSON':__import__('json').loads,
+                                'startsWith':lambda value,prefix:value.startswith(prefix)})
 
     def test_linux_selector_runs_only_normal_preflight_and_linux(self):
         for publish in [False,True]:
             selected={name for name in self.jobs if self.admitted(name,publish=publish)}
-            self.assertEqual(selected,{'release-draft-preflight','release-linux'})
+            self.assertEqual(selected,{'release-draft-preflight','release-linux','refresh-public-release'})
 
     def test_linux_selector_never_turns_into_app_store_or_public_release(self):
         for publish in [False,True]:
@@ -54,7 +59,7 @@ class ReleasePlatformSelectors(unittest.TestCase):
     def test_android_selector_runs_only_standard_preflight_and_android(self):
         for publish in [False, True]:
             selected = {name for name in self.jobs if self.admitted(name, platform='android', publish=publish)}
-            self.assertEqual(selected, {'release-draft-preflight', 'release-android'})
+            self.assertEqual(selected, {'release-draft-preflight', 'release-android', 'refresh-public-release'})
             self.assertFalse(any(self.admitted(name, platform='android', publish=publish, mac_appstore=True)
                                  for name in self.jobs))
         self.assertIn("inputs.platform == 'android'", self.jobs['release-draft-preflight'])

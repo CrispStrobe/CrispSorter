@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, master]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       scope:
@@ -83,7 +84,7 @@ jobs:
     concurrency:
       group: ci-frontend-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
-    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'all'
+    if: "${{ (github.event_name != 'workflow_dispatch' || inputs.scope == 'all') && github.event.pull_request.draft != true }}"
     name: Frontend check + licenses
     runs-on: ubuntu-latest
     steps:
@@ -205,6 +206,7 @@ jobs:
   # on one developer's machine, against a target directory on a disk that
   # periodically fills up.
   rust:
+    if: github.event.pull_request.draft != true
     concurrency:
       group: ci-rust-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
@@ -452,7 +454,7 @@ jobs:
         # (pymupdf), pypdf, pikepdf and python-docx are separate
         # implementations, and they also author the fixtures.
         run: python3 -m pip install --break-system-packages --quiet
-             pymupdf pypdf pikepdf python-docx
+             pymupdf pypdf pikepdf python-docx pillow
 
       - name: Verify CLI results and operation diagnostics remain separate
         if: github.event_name != 'workflow_dispatch' || (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live')
@@ -485,6 +487,64 @@ jobs:
           missing = [w for w in ("cobalt", "warranty", "november", "2031") if w not in text]
           assert not missing, (missing, text)
           print("offline OCR after `models pull`:", text.strip())
+          PY
+          # Actual native resident-worker path with the same already installed
+          # model and fixture. A missing page must not evict the warm model or
+          # stop the next request. Verify the operation receipt's cache hit.
+          python3 - "$cli" "${RUNNER_TEMP}/ocr-cli.json" <<'PY'
+          import json, pathlib, subprocess, sys
+          expected = json.load(open(sys.argv[2]))["text"]
+          fixture = pathlib.Path("tests/quality/ocr-task.png").resolve()
+          args = ["--engine", "tesseract", "--language", "eng"]
+          requests = [
+              {"id": "p1", "path": str(fixture), "args": args},
+              {"id": "missing", "path": str(fixture.with_name("absent-ocr-fixture.png")), "args": args},
+              {"id": "p2", "path": str(fixture), "args": args},
+          ]
+          result = subprocess.run(
+              [sys.argv[1], "ocr-batch-worker", "--offline", "--log-verbosity", "debug"],
+              input="".join(json.dumps(request) + "\n" for request in requests),
+              text=True, capture_output=True, timeout=600,
+          )
+          assert result.returncode == 0, result.stderr[-4000:]
+          rows = [json.loads(line) for line in result.stdout.splitlines()]
+          assert [row["id"] for row in rows] == ["p1", "missing", "p2"], rows
+          for row in (rows[0], rows[2]):
+              assert row["ok"] and row["text"] == expected, row
+          assert not rows[1]["ok"] and rows[1]["error"], rows[1]
+          events = [
+              json.loads(line.split("operation ", 1)[1])
+              for line in result.stderr.splitlines() if line.startswith("[debug] operation ")
+          ]
+          warm = [event for event in events if event["operation"] == "ocr.pipeline"
+                  and event.get("stage") == "models_ready" and event["context"].get("reused") is True]
+          loads = [event for event in events if event["operation"] == "ocr.pipeline"
+                   and event.get("stage") == "loading_models"]
+          assert len(loads) == 1 and len(warm) == 1, (loads, warm, result.stderr[-4000:])
+          print("resident OCR: two equivalent outputs, one native model load, one cache hit; failed page isolated")
+          # Real two-frame TIFF through collecting and streaming text paths;
+          # use the same fixture/settings and the already installed model.
+          import tempfile
+          from PIL import Image
+          with tempfile.TemporaryDirectory() as directory:
+              tiff = pathlib.Path(directory) / "two-pages.tiff"
+              with Image.open(fixture) as image:
+                  frame = image.convert("RGB")
+                  frame.save(tiff, save_all=True, append_images=[frame.copy()])
+              command = [sys.argv[1], "ocr", str(tiff), *args, "--offline"]
+              outputs = []
+              journal = pathlib.Path(directory) / "resume"
+              resume = ["--stream-pages", "--page-journal", str(journal)]
+              for flags in ([], ["--stream-pages"], resume, resume):
+                  run = subprocess.run(command + flags, capture_output=True, text=True, timeout=600)
+                  assert run.returncode == 0, run.stderr[-4000:]
+                  outputs.append(json.loads(run.stdout)["text"])
+              assert len(set(outputs)) == 1, "streaming or restart changed text"
+              assert len(list(journal.glob("page-*.json"))) == 2
+              assert json.loads((journal / "complete.json").read_text())["pages"] == 2
+              pages = outputs[1].split("\f")
+              assert len(pages) == 2 and all("cobalt" in page.lower() for page in pages), pages
+          print("resident-model OCR: streamed and collected real TIFF page text matches")
           PY
 
       - name: Compile the generated OCR qualification tools against the pinned runtime
@@ -551,7 +611,7 @@ jobs:
     concurrency:
       group: ci-windows-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
-    if: github.event_name != 'workflow_dispatch' || (inputs.scope != 'native-linux' && (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live'))
+    if: "${{ (github.event_name != 'workflow_dispatch' || (inputs.scope != 'native-linux' && (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live'))) && github.event.pull_request.draft != true }}"
     name: Windows lib tests + CLI smoke
     runs-on: windows-2025
     timeout-minutes: 120
@@ -750,7 +810,7 @@ jobs:
     concurrency:
       group: ci-macos-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
-    if: github.event_name != 'workflow_dispatch' || (inputs.scope != 'native-linux' && (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live'))
+    if: "${{ (github.event_name != 'workflow_dispatch' || (inputs.scope != 'native-linux' && (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live'))) && github.event.pull_request.draft != true }}"
     name: macOS lib tests + secret-store smoke
     runs-on: macos-15
     timeout-minutes: 120
@@ -949,7 +1009,7 @@ jobs:
     concurrency:
       group: ci-cloud-backends-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
-    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'all'
+    if: "${{ (github.event_name != 'workflow_dispatch' || inputs.scope == 'all') && github.event.pull_request.draft != true }}"
     name: Native cloud crates
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1014,7 +1074,7 @@ jobs:
     concurrency:
       group: ci-cloud-facade-${{ matrix.os }}-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
-    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'all'
+    if: "${{ (github.event_name != 'workflow_dispatch' || inputs.scope == 'all') && github.event.pull_request.draft != true }}"
     name: crisp-cloud-rs (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -1078,7 +1138,7 @@ jobs:
       group: ci-cloud-live-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
       cancel-in-progress: false
     name: Gated cloud live matrix
-    if: github.event_name == 'workflow_dispatch' && inputs.cloud_live && (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live')
+    if: "${{ (github.event_name == 'workflow_dispatch' && inputs.cloud_live && (inputs.scope != 'paddle-live' && inputs.scope != 'qwen-live')) && github.event.pull_request.draft != true }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:

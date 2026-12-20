@@ -96,6 +96,7 @@ pub mod layout;
 pub mod math_ocr;
 pub mod ocr;
 pub mod ocr_crispembed;
+pub(crate) mod ocr_journal;
 #[cfg(any(feature = "crispembed", test))]
 mod ovis_input;
 pub mod ocr_worker;
@@ -203,6 +204,15 @@ pub const OCR_IMAGE_EXTS: &[&str] = &[
 
 /// Extension classes the registry knows how to handle. Used as the
 /// dispatch key so the match arms read top-down by category.
+/// Office formats the desktop app extracts natively from a path (never in
+/// the webview): OOXML templates via crisp-docx-core, the rest via anydoc
+/// when it is compiled in.
+pub fn office_native_ext(ext: &str) -> bool {
+    let lower = ext.to_ascii_lowercase();
+    matches!(lower.as_str(), "dotx" | "dotm")
+        || (anydoc_conv::is_available() && anydoc_conv::ANYDOC_ONLY_EXTS.contains(&lower.as_str()))
+}
+
 pub fn supported(ext: &str) -> bool {
     let lower = ext.to_ascii_lowercase();
     // Office / e-book formats only count as supported when the converter
@@ -221,8 +231,8 @@ pub fn supported(ext: &str) -> bool {
             // HTML gets its own arm (tag-strip), but list it here too
             // so callers can pre-filter accept lists with `supported`.
             | "html" | "htm"
-            // Word documents (crisp-docx-core)
-            | "docx" | "epub"
+            // Word documents and OOXML templates (crisp-docx-core)
+            | "docx" | "dotx" | "dotm" | "epub"
             // PowerPoint — native reader, no feature needed.
             | "pptx"
             // Email formats
@@ -1230,7 +1240,16 @@ pub fn extract_text_from_path_with_opts(
     path: &Path,
     opts: ExtractOptions,
 ) -> Result<ExtractedDocument> {
-    extract_text_with_source(path, opts, None)
+    extract_text_with_source(path, opts, None, false)
+}
+
+/// Headless, text-only opt-in for bounded page raster prefetch. The
+/// interactive workbench and native indexing keep their current path.
+pub(crate) fn extract_text_from_path_streaming_pages(
+    path: &Path,
+    opts: ExtractOptions,
+) -> Result<ExtractedDocument> {
+    extract_text_with_source(path, opts, None, true)
 }
 
 pub(crate) fn extract_pdf_from_bytes(
@@ -1238,16 +1257,17 @@ pub(crate) fn extract_pdf_from_bytes(
     opts: ExtractOptions,
     bytes: &[u8],
 ) -> Result<ExtractedDocument> {
-    extract_text_with_source(path, opts, Some(bytes))
+    extract_text_with_source(path, opts, Some(bytes), false)
 }
 
 fn extract_text_with_source(
     path: &Path,
     opts: ExtractOptions,
     pdf_bytes: Option<&[u8]>,
+    stream_pages: bool,
 ) -> Result<ExtractedDocument> {
     let log = OperationLog::start("extract.file", json!({"engine":opts.ocr_pipeline.engine,"forced":opts.try_ocr && opts.ocr_pdf_min_chars==usize::MAX}));
-    let result = extract_text_from_path_with_opts_inner(path, opts, &log, pdf_bytes);
+    let result = extract_text_from_path_with_opts_inner(path, opts, &log, pdf_bytes, stream_pages);
     match &result {
         Ok(document) => log.succeed(json!({"characters":document.full_text.chars().count(),"items":document.members.len()})),
         Err(_) => log.fail("extraction_failed"),
@@ -1255,11 +1275,43 @@ fn extract_text_with_source(
     result
 }
 
+/// Replace deficient PDF text pages in their original order, or recognize
+/// every page for forced OCR. Never publish partial text if a later page fails.
+fn stream_pdf_ocr(
+    path: &Path,
+    opts: &ExtractOptions,
+    log: &OperationLog,
+    native_pages: Option<&[String]>,
+) -> Result<Vec<String>> {
+    let mut parts = Vec::new();
+    let mut expected = native_pages.map(|pages| pages.len());
+    page_source::stream_pages(path, "pdf", |page| {
+        let total = page.total.context("PDF stream did not report page count")?;
+        if expected.is_none() { expected = Some(total); }
+        anyhow::ensure!(expected == Some(total) && page.index == parts.len() && page.index < total,
+            "PDF text and rendered page counts or order disagree; no partial OCR result was accepted");
+        if let Some(text) = native_pages.and_then(|pages| pages.get(page.index)) {
+            if !pdf::page_needs_ocr(text, opts.ocr_pdf_min_chars) {
+                parts.push(text.clone());
+                return Ok(());
+            }
+        }
+        log.step("recognizing_page", json!({"page":page.index+1,"pages":total}));
+        parts.push(ocr_image_page_numbered(&page.path, opts, Some(page.index + 1))
+            .with_context(|| format!("OCR failed on PDF page {}/{}", page.index + 1, total))?.full_text);
+        Ok(())
+    }).context("Stream PDF pages for OCR")?;
+    anyhow::ensure!(expected == Some(parts.len()) && !parts.is_empty(),
+        "PDF stream did not deliver the declared page count");
+    Ok(parts)
+}
+
 fn extract_text_from_path_with_opts_inner(
     path: &Path,
     mut opts: ExtractOptions,
     log: &OperationLog,
     pdf_bytes: Option<&[u8]>,
+    stream_pages: bool,
 ) -> Result<ExtractedDocument> {
     let ext = path
         .extension()
@@ -1290,14 +1342,19 @@ fn extract_text_from_path_with_opts_inner(
                 // Forced OCR must not depend on successfully decoding an
                 // existing PDF font/text layer first.
                 log.step("rendering_pages", json!({"kind":"pdf","forced":true}));
-                let images = page_source::rasterize_pdf(path).context("Render PDF for forced OCR")?;
-                anyhow::ensure!(!images.is_empty(), "PDF rendering produced no OCR pages");
-                let mut pages = Vec::with_capacity(images.len());
-                for (index, image) in images.paths().iter().enumerate() {
-                    log.step("recognizing_page", json!({"page":index+1,"pages":images.len()}));
-                    pages.push(ocr_image_page_numbered(image, &opts, Some(index + 1))
-                        .with_context(|| format!("OCR failed on PDF page {}/{}", index + 1, images.len()))?.full_text);
-                }
+                let pages = if stream_pages {
+                    stream_pdf_ocr(path, &opts, log, None)?
+                } else {
+                    let images = page_source::rasterize_pdf(path).context("Render PDF for forced OCR")?;
+                    anyhow::ensure!(!images.is_empty(), "PDF rendering produced no OCR pages");
+                    let mut pages = Vec::with_capacity(images.len());
+                    for (index, image) in images.paths().iter().enumerate() {
+                        log.step("recognizing_page", json!({"page":index+1,"pages":images.len()}));
+                        pages.push(ocr_image_page_numbered(image, &opts, Some(index + 1))
+                            .with_context(|| format!("OCR failed on PDF page {}/{}", index + 1, images.len()))?.full_text);
+                    }
+                    pages
+                };
                 Ok(ExtractedDocument { full_text:pages.join(page_source::PAGE_SEPARATOR), ext:ext.clone(),
                     source_url:pdf::extract_source_url(path), ..Default::default() })
             } else {
@@ -1312,14 +1369,18 @@ fn extract_text_from_path_with_opts_inner(
             }
             if opts.try_ocr && page_text.iter().any(|text| pdf::page_needs_ocr(text, opts.ocr_pdf_min_chars)) {
                 log.step("rendering_pages", json!({"kind":"pdf","pages":page_text.len()}));
-                let images = page_source::rasterize_pdf(path)
-                    .context("Render PDF pages for the selected OCR engine")?;
-                anyhow::ensure!(images.len() == page_text.len(),
-                    "PDF text and rendered page counts disagree; no partial OCR result was accepted");
-                let pages = pdf::merge_ocr_pages(&page_text, opts.ocr_pdf_min_chars, |index| {
-                    log.step("recognizing_page", json!({"page":index+1,"pages":page_text.len()}));
-                    ocr_image_page_numbered(&images.paths()[index], &opts, Some(index + 1)).map(|document| document.full_text)
-                })?;
+                let pages = if stream_pages {
+                    stream_pdf_ocr(path, &opts, log, Some(&page_text))?
+                } else {
+                    let images = page_source::rasterize_pdf(path)
+                        .context("Render PDF pages for the selected OCR engine")?;
+                    anyhow::ensure!(images.len() == page_text.len(),
+                        "PDF text and rendered page counts disagree; no partial OCR result was accepted");
+                    pdf::merge_ocr_pages(&page_text, opts.ocr_pdf_min_chars, |index| {
+                        log.step("recognizing_page", json!({"page":index+1,"pages":page_text.len()}));
+                        ocr_image_page_numbered(&images.paths()[index], &opts, Some(index + 1)).map(|document| document.full_text)
+                    })?
+                };
                 doc.full_text = pages.join(page_source::PAGE_SEPARATOR);
             }
             Ok(doc)
@@ -1330,7 +1391,8 @@ fn extract_text_from_path_with_opts_inner(
             doc
         }),
         e if container::kind_for_extension(e).is_some() => extract_container_from_path(path, opts.clone()),
-        "docx" => extract_docx(path, &ext),
+        // Templates share the DOCX package layout; only the content type differs.
+        "docx" | "dotx" | "dotm" => extract_docx(path, &ext),
         "epub" => epub::extract(path).or_else(|native_error| {
             if opts.anydoc != AnydocMode::Never && anydoc_conv::is_available() {
                 eprintln!("[epub] native reader failed ({native_error:#}); trying anydoc");
@@ -1425,19 +1487,31 @@ fn extract_text_from_path_with_opts_inner(
             // single-page formats → the original path), OCR each page through
             // the same pipeline/ladder, and concatenate with page separators.
             log.step("decoding_pages", json!({"kind":"image"}));
-            let pages = page_source::rasterize_pages(path, &ext)
-                .context("Decode all image pages for OCR")?;
-            anyhow::ensure!(!pages.is_empty(), "Image decoding produced no OCR pages");
-            let mut parts = Vec::with_capacity(pages.len());
+            let mut parts = Vec::new();
             let mut language = None;
-            for (i, page_path) in pages.paths().iter().enumerate() {
-                log.step("recognizing_page", json!({"page":i+1,"pages":pages.len()}));
-                let normalized = page_source::normalized_page(page_path, pages.page_orientation(i))?;
+            let mut recognize = |i: usize, total: Option<usize>, page_path: &Path, orientation: u32| -> Result<()> {
+                log.step("recognizing_page", json!({"page":i+1,"pages":total}));
+                let normalized = page_source::normalized_page(page_path, orientation)?;
                 let page_path = normalized.as_ref().map(|file| file.path()).unwrap_or(page_path);
                 let document = ocr_image_page(page_path, &opts)
-                    .with_context(|| format!("OCR failed on image page {}/{}", i + 1, pages.len()))?;
+                    .with_context(|| match total {
+                        Some(total) => format!("OCR failed on image page {}/{}", i + 1, total),
+                        None => format!("OCR failed on image page {}", i + 1),
+                    })?;
                 if language.is_none() { language = document.language; }
                 parts.push(document.full_text.trim_end_matches('\n').to_string());
+                Ok(())
+            };
+            if stream_pages {
+                page_source::stream_pages(path, &ext, |page| recognize(page.index, page.total, &page.path, page.orientation))
+                    .context("Stream image pages for OCR")?;
+            } else {
+                let pages = page_source::rasterize_pages(path, &ext)
+                    .context("Decode all image pages for OCR")?;
+                anyhow::ensure!(!pages.is_empty(), "Image decoding produced no OCR pages");
+                for (i, page_path) in pages.paths().iter().enumerate() {
+                    recognize(i, Some(pages.len()), page_path, pages.page_orientation(i))?;
+                }
             }
             let full_text = parts.join(page_source::PAGE_SEPARATOR);
             Ok(ExtractedDocument {
