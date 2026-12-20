@@ -15,14 +15,29 @@ import paddle_resident
 import resident
 import runner
 
+
+def allow_windows_worker_fixture(test):
+    if os.name == "nt":
+        worker_init = resident.Worker.__init__
+
+        def init(worker, argv, *args, **kwargs):
+            # Windows cannot execute a shebang directly.
+            worker_init(worker, [sys.executable, *argv], *args, **kwargs)
+
+        fixture = patch.object(resident.Worker, "__init__", init)
+        fixture.start()
+        test.addCleanup(fixture.stop)
+
+
 FAKE = r'''
 import json, os, sys, time
+from pathlib import Path
 assert sys.argv[1] == "ocr-batch-worker"
 assert "--offline" in sys.argv
 for n, line in enumerate(sys.stdin):
     row = json.loads(line)
     assert row["args"][:5] == ["--engine", "fake", "--language", "eng", "--data-dir"]
-    assert row["args"][5].endswith("/profile") and os.path.isdir(row["args"][5])
+    assert Path(row["args"][5]).name == "profile" and os.path.isdir(row["args"][5])
     text = open(row["path"]).read()
     if n == 0:
         time.sleep(0.06)
@@ -47,6 +62,7 @@ for n, line in enumerate(sys.stdin):
 
 class ResidentTest(unittest.TestCase):
     def setUp(self):
+        allow_windows_worker_fixture(self)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -145,7 +161,7 @@ class ResidentTest(unittest.TestCase):
     def test_combine_disjoint_shards_uses_explicit_cluster_makespan(self):
         manifest = self.manifest([(str(i), str(i)) for i in range(10)])
         outputs = []
-        with contextlib.redirect_stdout(io.StringIO()), patch.object(runner, "host_info", return_value={"fake": True}):
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(runner, "host_info", return_value={"machine": "\u275d"}):
             for i in range(2):
                 out = self.root / f"shard{i}"
                 outputs.append(str(out))
@@ -286,6 +302,7 @@ class PaddleResidentTest(unittest.TestCase):
                 self.assertEqual([r.count("<td>") for r in table.split("<tr>")[1:]], [5] * 6)
 
     def setUp(self):
+        allow_windows_worker_fixture(self)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()

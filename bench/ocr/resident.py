@@ -358,8 +358,8 @@ def combine_shards(args):
     sessions = []
     for directory in args.session_dir:
         d = Path(directory)
-        session = json.loads((d / "session.json").read_text())
-        summary = json.loads((d / "summary.json").read_text())
+        session = json.loads((d / "session.json").read_text(encoding="utf-8"))
+        summary = json.loads((d / "summary.json").read_text(encoding="utf-8"))
         if session.get("schema") != SCHEMA or summary.get("schema") != SCHEMA or any(
             session.get(k) != summary.get(k) for k in ("manifest_sha256", "shard", "device")
         ):

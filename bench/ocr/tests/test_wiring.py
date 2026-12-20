@@ -38,7 +38,7 @@ class Wiring(unittest.TestCase):
     def test_no_kaggle_account_or_token_committed(self):
         for p in BENCH.rglob("*"):
             if p.is_file() and p.suffix in (".py", ".json", ".md", ".yml") and p.name != "test_wiring.py":
-                t = p.read_text()
+                t = p.read_text(encoding="utf-8")
                 # Account names live only in the environment: dataset mount paths use a glob or the placeholder.
                 for owner in re.findall(r"/kaggle/input/datasets/([^/\s\"']+)/", t):
                     self.assertIn(owner, ("*", "{KAGGLE_ACCOUNT}", "<owner>"), str(p))
