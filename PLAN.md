@@ -13,6 +13,18 @@ security. Existing dated entries below describe historical work and constraints;
 they do not add approval or evidence requirements to normal retries.
 
 
+## Resident text worker page journal — 20 December 2026
+
+The resident text worker now accepts `--stream-pages --page-journal DIR` in
+its NDJSON request arguments ([PR 142](https://github.com/CrispStrobe/CrispSorter/pull/142)). The journal format is the same as the
+standalone text command's, and the worker replay path reuses its existing
+manifest and lock checks; `--out`, structured renders, `--pdfa` and `--stamp`
+remain rejected in worker requests. Publication stays with the controller.
+Local parser/validation test added for acceptance without running a model;
+hosted CI has not yet compiled or run it. An end-to-end real-model
+resume run on hosted CI, GUI/index journaling and production queue integration
+remain open. See the [journal guide](docs/ocr-journal.md).
+
 ## Structured Paddle page journal — 19 December 2026
 
 [PR 138](https://github.com/CrispStrobe/CrispSorter/pull/138) adds an opt-in

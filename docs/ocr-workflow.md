@@ -210,8 +210,11 @@ its page assets, so `--stream-pages` cannot be combined with non-text renders.
 Interactive review/import and normal indexing are unchanged.
 
 For long text jobs, add `--page-journal DIR` to the standalone `ocr`
-command with `--stream-pages`. The [journal guide](ocr-journal.md) explains
+command with `--stream-pages`, or to a `--stream-pages` request in the
+resident text worker. The [journal guide](ocr-journal.md) explains
 how to replay completed pages after an interruption and publish a new output.
+The worker never publishes to `--out`; its controller still owns any final
+publication.
 
 ### CLI — resident OCR batch worker
 
@@ -241,7 +244,8 @@ regular-file path, a nonempty ID (at most 256 bytes), and may contain at most
 128 extra OCR arguments and 1 MiB per NDJSON line. Text is limited to 16 MiB;
 exceeding the limit is an error, not silent truncation. Per-request arguments
 must be ordinary single-file OCR flags, not process-global flags or file /
-structured output options. Specify model-download and license consent flags on
+structured output options; `--stream-pages --page-journal DIR` is allowed so
+the worker can resume a text job, but `--out` remains forbidden. Specify model-download and license consent flags on
 the worker process itself, never inside a request; `--offline` keeps benchmark
 runs independent of downloads. The worker requires noninteractive stdin so a
 model-download prompt cannot consume protocol input.

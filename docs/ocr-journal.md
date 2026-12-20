@@ -42,12 +42,14 @@ changes and are not an authentication mechanism.
 
 ## Limits
 
-The journal is opt-in for the standalone `ocr` command with `--stream-pages`
-and text rendering on images, TIFF and PDF. PDF support requires the normal
-PDF renderer. The structured Paddle worker has its own opt-in
-`--page-journal` format in [the Paddle worker guide](ocr-paddle-worker.md);
-that journal does not share this directory format. The resident text worker,
-GUI and index do not write here. Use fixed model files. System Tesseract and dynamic Tesseract
+The journal is opt-in for the standalone `ocr` command and the resident text
+worker (`ocr-batch-worker`) with `--stream-pages` and text rendering on images,
+TIFF and PDF. PDF support requires the normal PDF renderer. Worker requests may
+pass `--stream-pages --page-journal DIR`; they cannot pass `--out`, so the
+controller keeps publication separate. The structured Paddle worker has its
+own opt-in `--page-journal` format in [the Paddle worker guide](ocr-paddle-worker.md);
+that journal does not share this directory format. GUI and index do not write
+here. Use fixed model files. System Tesseract and dynamic Tesseract
 language-model selection cannot provide a fixed model inventory. Registry
 companions are included automatically. For custom model files the journal
 can identify only the weights the model planner lists.
