@@ -91,6 +91,37 @@ The background watcher no longer hashes a committed source a second time
 after extraction; the writer's receipt check covers it. The explicit check
 remains for the "no text extracted" record, which has no writer receipt.
 
+### Read once, verify identity
+
+The CLI and the native batch read each file up to 64 MiB once; the same
+bytes are hashed and extracted (PDF, DOCX, CSV, HTML and plain-text
+formats). Larger files are stream-hashed and extracted from the path. Next
+to the hash, the reader records the file's identity from the open handle
+before and after the read: volume serial, file index, size, last-write and
+change time on Windows; device, inode, size, mtime and ctime on Unix. If
+the identity changed during the read, none is recorded and the writer
+re-hashes the file.
+
+Under the writer lease the receipt check compares the current identity
+instead of hashing the file again. A file is re-hashed when its identity
+differs or cannot be read. The residual case this mode accepts is an
+in-place rewrite that keeps the size and restores both timestamps; on Unix
+ctime still exposes it. `--source-verify full` (or `source_verify: "full"` in
+the index config) re-hashes every source under the lease, as before.
+
+The writer task keeps one full-text writer across consecutive jobs while it
+holds the lease (up to one second of queued work), waits for its merges and
+releases it together with the lease, so other processes can still write
+between sessions. Recovery replays use the same writer. Occurrence lookups
+match `doc_id IN (...) OR location_uri IN (...)` and check the owner in
+code. Scalar indexes on these columns are deliberately not created: with
+Lance 2.0 a filtered `LIMIT 1` scan on an indexed column returned no row
+where `LIMIT 10` returned the match.
+
+On a local corpus of about 14,000 files, the writer's source verification
+fell from 10 to 16 s per run to about 2 s, and the total writer time per
+run fell from 56 to 82 s to 37 to 54 s.
+
 ## Scaling on limited hardware
 
 - Put mutable catalogs, journals and active scratch on local or attached block

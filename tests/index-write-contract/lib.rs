@@ -27,6 +27,7 @@ pub mod cli_federated_contract { include!(concat!(env!("OUT_DIR"), "/cli_federat
 #[path = "../../src-tauri/src/index/ingest_metadata.rs"] pub mod ingest_metadata_production;
 #[path = "../../src-tauri/src/index/container_ingest.rs"] pub mod container_ingest_production;
 #[path = "../../src-tauri/src/index/container_extract.rs"] pub mod container_extract_production;
+#[path = "../../src-tauri/src/index/source_read.rs"] pub mod source_read_production;
 
 pub use fts_query_production as fts_query;
 #[path = "../../src-tauri/src/index/synonyms.rs"] pub mod synonyms_production;
@@ -71,6 +72,7 @@ pub mod index {
         mod source_move { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src-tauri/src/index/source_move.rs")); }
         mod container_index { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../src-tauri/src/index/container_index.rs")); }
     }
+    pub use crate::source_read_production as source_read;
     pub mod ingest { include!(concat!(env!("OUT_DIR"), "/ingest.rs")); }
     pub use fts_index::FtsIndex;
     pub use local_index::LocalIndex;
