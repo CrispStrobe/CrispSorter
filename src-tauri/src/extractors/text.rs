@@ -18,12 +18,15 @@ use std::path::Path;
 use super::ExtractedDocument;
 
 pub fn extract(path: &Path) -> Result<ExtractedDocument> {
-    // Use `read` + `String::from_utf8_lossy` so a file with stray
-    // non-UTF-8 bytes (typical in old logs or mixed-encoding source)
-    // produces a best-effort string instead of an error.
+    // Decode by BOM, then UTF-8, then a statistical guess, so legacy
+    // Windows-1252 / DOS / UTF-16 files index as words instead of U+FFFD
+    // runs. Decoding never fails; malformed bytes still become U+FFFD.
     let bytes = std::fs::read(path)
         .with_context(|| format!("reading {}", path.display()))?;
-    let full_text = String::from_utf8_lossy(&bytes).into_owned();
+    let decoded = super::text_encoding::decode_text(&bytes);
+    drop(bytes);
+    let encoding_tag = decoded.tag();
+    let full_text = decoded.text;
 
     // Markdown ATX headings — only fire on .md/.markdown to avoid
     // false-positive `#` lines in source code or YAML.
@@ -47,11 +50,12 @@ pub fn extract(path: &Path) -> Result<ExtractedDocument> {
     };
 
     // v107 — YAML-frontmatter tags extraction (parallel to url).
-    let tags = if is_md {
+    let mut tags = if is_md {
         extract_frontmatter_tags(&full_text)
     } else {
         Vec::new()
     };
+    tags.extend(encoding_tag);
 
     Ok(ExtractedDocument {
         full_text,
@@ -412,9 +416,23 @@ mod tests {
         // Mix valid UTF-8 with a stray latin-1 byte.
         std::fs::write(&p, b"hello \xe4 world").unwrap();
         let d = extract(&p).unwrap();
-        // Non-UTF-8 byte gets replaced with U+FFFD, but extraction
-        // succeeds.
-        assert!(d.full_text.contains("hello"));
-        assert!(d.full_text.contains("world"));
+        // The stray byte is decoded as the Latin-1 letter it most likely
+        // is, and the guessed encoding stays visible on the document.
+        assert_eq!(d.full_text, "hello ä world");
+        assert!(d.tags.iter().any(|tag| tag.starts_with("extraction:encoding-")));
+    }
+
+    #[test]
+    fn legacy_csv_and_utf16_logs_decode_to_words() {
+        let tmp = TempDir::new().unwrap();
+        let csv = tmp.path().join("a.csv");
+        std::fs::write(&csv, b"Name;Ort\nM\xfcller;K\xf6ln\nB\xe4cker;D\xfcsseldorf\n").unwrap();
+        let d = extract(&csv).unwrap();
+        assert!(d.full_text.contains("Müller;Köln"), "{}", d.full_text);
+        assert!(d.tags.contains(&"extraction:encoding-windows-1252".to_string()));
+        let log = tmp.path().join("a.log");
+        let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("Fehler: Datei nicht gefunden".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        std::fs::write(&log, utf16).unwrap();
+        assert_eq!(extract(&log).unwrap().full_text, "Fehler: Datei nicht gefunden");
     }
 }

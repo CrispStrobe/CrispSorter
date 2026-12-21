@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { getSetting, getStore } from '../store';
-import { extractText, extractionTags, MULTIMODAL_EXTENSIONS, usesNativePathExtraction } from './index';
+import { decodeTextBytes, extractText, extractionTags, MULTIMODAL_EXTENSIONS, usesNativePathExtraction } from './index';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../log', () => ({ logInfo: vi.fn(), logWarn: vi.fn(), logDebug: vi.fn() }));
@@ -31,7 +31,7 @@ describe('direct native mail and presentation extraction', () => {
     });
 
     it('does not advertise mail or archive families without a reader', () => {
-        for (const extension of ['msg', 'pst', 'ost', 'rar']) {
+        for (const extension of ['pst', 'ost', 'rar']) {
             expect(MULTIMODAL_EXTENSIONS).not.toContain(extension);
             expect(usesNativePathExtraction(`source.${extension}`)).toBe(false);
         }
@@ -60,6 +60,30 @@ describe('direct native mail and presentation extraction', () => {
             await expect(extractText(input('eml', path))).rejects.toThrow('local file-system path');
         }
         expect(invoke).not.toHaveBeenCalled();
+    });
+
+    it.each(['msg', 'IDML', 'indd', 'indt', 'eps', 'ps'])('routes publishing and Outlook format %s to the native reader', async extension => {
+        const lower = extension.toLowerCase();
+        expect(MULTIMODAL_EXTENSIONS).toContain(lower);
+        expect(usesNativePathExtraction(`source.${extension}`)).toBe(true);
+        await extractText(input(extension), { forceOCR: true });
+        // Mail attachments and embedded previews honour OCR; IDML is text only.
+        const withOptions = lower !== 'idml';
+        expect(invoke).toHaveBeenCalledExactlyOnceWith('native_extract_text', { path: `/documents/source.${extension}`,
+            ...(withOptions ? { options: expect.objectContaining({ tryOcr: true }) } : {}) });
+        const file = new File(['source bytes'], `source.${extension}`);
+        const read = vi.spyOn(file, 'arrayBuffer');
+        await expect(extractText(file)).rejects.toThrow('local file-system path');
+        expect(read).not.toHaveBeenCalled();
+    });
+
+    it('decodes BOM, UTF-8 and legacy single-byte plain text', async () => {
+        const utf16 = new Uint8Array([0xFF, 0xFE, 0x47, 0, 0xFC, 0, 0x74, 0]);
+        expect(decodeTextBytes(utf16.buffer)).toBe('Güt');
+        expect(decodeTextBytes(new Uint8Array([0xEF, 0xBB, 0xBF, 0x63, 0x61, 0x66, 0xC3, 0xA9]).buffer)).toBe('café');
+        expect(decodeTextBytes(new Uint8Array([0x4B, 0xF6, 0x6C, 0x6E, 0x20, 0x80]).buffer)).toBe('Köln €');
+        const result = await extractText({ name: 'legacy.txt', arrayBuffer: new Uint8Array([0x47, 0x72, 0xFC, 0xDF, 0x65]).buffer });
+        expect(result.text).toBe('Grüße');
     });
 
     it('does not send an unsupported OCR option to text-only readers', async () => {

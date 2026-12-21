@@ -144,11 +144,9 @@ fn decode_html(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     }
     match std::str::from_utf8(bytes) {
         Ok(text) => text.into(),
-        Err(_) => {
-            encoding_rs::WINDOWS_1252
-                .decode_without_bom_handling(bytes)
-                .0
-        }
+        // No declaration and not UTF-8: guess statistically, as for plain
+        // text, instead of assuming Windows-1252 for every legacy page.
+        Err(_) => super::text_encoding::decode_undeclared_non_utf8(bytes).text.into(),
     }
 }
 

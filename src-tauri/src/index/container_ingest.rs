@@ -146,7 +146,7 @@ pub(crate) fn stored_locator(metadata: Option<&str>) -> Result<Option<ContainerM
 }
 
 pub fn requires_member_refresh(extension:&str,state:Option<&crate::index::local_index::IndexedState>)->bool {
-    matches!(extension.to_ascii_lowercase().as_str(),"zip"|"tar"|"gz"|"gzip"|"tgz"|"7z"|"eml"|"mbox")
+    matches!(extension.to_ascii_lowercase().as_str(),"zip"|"tar"|"gz"|"gzip"|"tgz"|"7z"|"eml"|"msg"|"mbox")
         && state.is_some_and(|state|!state.extraction_skip&&state.container_group_version!=crisp_index_protocol::CONTAINER_MEMBERS_VERSION)
 }
 
