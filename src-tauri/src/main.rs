@@ -3,6 +3,14 @@
 
 use std::process::ExitCode;
 
+// Set by build.rs for a release build that would not embed the frontend (a
+// plain `cargo build --release`). Stops the build before the existing
+// executable is overwritten; build.rs prints the reason and the opt-out.
+#[cfg(all(crispsorter_no_embedded_frontend, not(test)))]
+compile_error!(
+    "this release binary would have no embedded frontend: build it with `npm run tauri build`,      or set CRISPSORTER_ALLOW_NO_FRONTEND=1 for a CLI-only binary (see the build-script warnings)"
+);
+
 fn main() -> ExitCode {
     // Release builds use `windows_subsystem = "windows"` which detaches from
     // any console. When the user launches the app from PowerShell / cmd they
