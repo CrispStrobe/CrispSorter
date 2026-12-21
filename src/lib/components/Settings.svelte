@@ -754,6 +754,9 @@
      *  full_text from the uploaded bytes. */
     let indexLocalExtractionEnabled        = $state<boolean>(true);
     let indexSkeletonOnly                  = $state<boolean>(false);
+    // How the index writer proves a source is unchanged: `identity` or `full`.
+    // Stored in the backend config (index_get_config / index_set_config).
+    let indexSourceVerify                  = $state<string>('identity');
 
     // ── Stage T — admin key management ────────────────────────────────────
     let cbAdminToken      = $state<string>('');
@@ -1507,6 +1510,7 @@
             const backendConfig = await invoke<any>('index_get_config');
             indexProxyUrl = backendConfig.proxy_url ?? '';
             indexProxyUsername = backendConfig.proxy_username ?? '';
+            indexSourceVerify = backendConfig.source_verify ?? 'identity';
         } catch { /* index not yet wired */ }
         // Discover what backends were compiled in (CrispEmbed is feature-gated).
         try {
@@ -2072,6 +2076,7 @@
                     local_skeleton_only: indexSkeletonOnly,
                     // Stage X — registry-driven model override (empty = use enum dropdown).
                     embedder_model_name: indexEmbedderModelName.trim() || null,
+                    source_verify: indexSourceVerify,
             };
             if (indexProxyPassword) {
                 await invoke('proxy_set_password', { password: indexProxyPassword });
@@ -4868,6 +4873,17 @@
                     {i18n.t.settings.index.anydoc_mode_hint ??
                      'Spreadsheets, OpenDocument, RTF, EPUB and legacy .doc/.ppt are read by a converter that has no native equivalent here. "Auto" only ever adds documents — it cannot change how a file that already indexed is read. "Prefer" also puts it ahead of the built-in PDF, Word, PowerPoint and CSV readers, trading their OCR and structure for plain Markdown; it falls back automatically when a conversion fails. PowerPoint (.pptx) has its own reader and is unaffected by "Auto".'}
                 </p>
+
+                <!-- How the index writer proves a source is unchanged before
+                     committing its text (backend `source_verify`). -->
+                <label for="index-source-verify" style="margin-top:14px;">
+                    {i18n.t.settings.index.source_verify}
+                </label>
+                <select id="index-source-verify" bind:value={indexSourceVerify} class="styled-select">
+                    <option value="identity">{i18n.t.settings.index.source_verify_identity}</option>
+                    <option value="full">{i18n.t.settings.index.source_verify_full}</option>
+                </select>
+                <p class="hint">{i18n.t.settings.index.source_verify_hint}</p>
 
                 <!-- P13.7 Step 4 — CrispLens image push.  Default off
                      because pushing every image upstream is a
