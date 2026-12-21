@@ -12,6 +12,21 @@ of the codebase look the way they do.
 For active development plans, see [PLAN.md](PLAN.md).
 For technical pitfalls / non-obvious patterns, see [LEARNINGS.md](LEARNINGS.md).
 
+## OCR runtime, read-once ingest and GPU packs (2026-12-15)
+
+- Ingest now reads each file once instead of two or three times, and the
+  index writer batches commits (76.4 s → 43.6 s on the writer benchmark).
+- New formats (UTF-8 text, INDD, IDML, EPS, WPD, MSG) and QuickJS-based WASM
+  parsing were added in separate PRs.
+- The GPU runtime chooses a discrete GPU first: Vulkan by default, or CUDA from
+  an optional pack. With no usable Vulkan loader it falls back to CPU. This was
+  verified on an RTX A1000 with an exe built in CI.
+- OCR engines were benchmarked on the same A1000. The crashes and out-of-memory
+  failures that turned up in the vision-language models were fixed in
+  CrispEmbed. See the current state in [PLAN.md](PLAN.md).
+- Lance 2.0.0 returns no rows for `LIMIT` on scalar-indexed queries; caps are
+  applied in code until lancedb ≥ 0.31.0.
+
 ## Verified text ingest and PDFium defaults (2026-11-23)
 
 PDFium is used first for native PDF extraction when bundled. Verified

@@ -13,6 +13,69 @@ security. Existing dated entries below describe historical work and constraints;
 they do not add approval or evidence requirements to normal retries.
 
 
+## State of work and open tasks — 15 December 2026
+
+Work is split across open pull requests against `integration/desktop-next`.
+None of them is merged yet. They are merged in this order once their CI is green.
+
+| PR | Content | State |
+| --- | --- | --- |
+| #120 | fs_walk lists a file reached through links under its real path | Fixes the `links_are_skipped_by_default…` failure that keeps other PRs red; Windows ingest test rerun pending |
+| #127 | LEARNINGS: MSVC needs `-D_USE_MATH_DEFINES` for `glint-audio-sys` (upstream `M_PI` bug in 0.11.0 and 0.12.0) | Docs |
+| #126 | Remove the unused "Export Path Mode" setting | |
+| #123 | Release builds refuse to build without the embedded frontend (`CRISPSORTER_ALLOW_NO_FRONTEND=1` opts out) | The refusal path is untested |
+| #122 | Apply result caps in code: Lance 2.0.0 returns 0 rows for `LIMIT` on scalar-indexed queries | Harness 4/4; upstream fix in Lance 7.1.0 (lancedb ≥ 0.31.0) |
+| #119 | `.pst` evaluation recorded below | Docs |
+| #118 | Read each file once and batch index commits (writer 76.4 s → 43.6 s) | |
+| #124, #125 | `source_verify` setting; read-once for EPUB, PPTX, archives and background ingest | Based on #118 |
+| #115 | Document parsing through QuickJS (WASM) | |
+| #116 | New formats: UTF-8 text, INDD, IDML, EPS, WPD, MSG | |
+| #117 | GPU runtime: Vulkan by default, optional CUDA pack download | Draft until a CrispEmbed release contains CrispEmbed #297 |
+
+### Measured
+
+- **GPU runtime proof on an RTX A1000 (4 GB), with the CI-built Windows exe.**
+  The same OCR text came out of every run: Vulkan auto 126 s, CUDA pack 159 s,
+  forced CPU 208 s, and CPU fallback 275 s when the Vulkan loader cannot load.
+  The CUDA pack installs, verifies and removes cleanly. On this small PDF CUDA
+  was slower than Vulkan despite 99 % GPU use; larger documents are not
+  measured yet.
+- **OCR engines on the A1000 (Vulkan, CrispEmbed v0.17.21).**
+  Classic engines: Tesseract 3.75 s/page; PP-OCRv6 tiny 2.25 s and small 6.81 s
+  (both fail skewed and photographed pages until CrispEmbed #296).
+  Vision-language models: LightOnOCR 12.7 s, Qwen3-VL-2B 29.9 s (best error
+  rate), SmolDocling 20.3 s, InternVL2-1B 4.8 s, PaddleOCR-VL 1.6 7.8 s.
+  LightOnOCR, Qwen3-VL-2B and GLM-OCR crashed or ran out of memory on v0.17.21;
+  CrispEmbed #298 and #301 fix that. The CUDA rows and the reruns with those
+  fixes are still open.
+- **Second OCR backend (oar-ocr).** It needs ONNX Runtime rc.15. CrispSorter's
+  own ort code breaks in 3 places (session construction, provider imports);
+  the fastembed fork has 115 errors from one mechanical cause; ort-sys rc.11's
+  build script panics on rustc 1.100. Orientation models do not help tilted
+  pages; deskewing before layout analysis does.
+
+### Open
+
+1. Merge the PRs above in order, then make one combined Windows test build from CI.
+2. After the next CrispEmbed release:
+   - bump the pin;
+   - pass consent to `accept_model_license(tag)`;
+   - use `DeskewConsensus::RectifyRuled` for the photo recipe;
+   - switch the quick OCR preset to PP-OCRv6 small;
+   - pin the CUDA pack;
+   - use the Linux Vulkan asset;
+   - take #117 out of draft.
+3. Choose the vision-language preset model (LightOnOCR or Qwen3-VL-2B) after
+   the CUDA rows and the #298/#301 reruns. Check its licence before shipping.
+4. ONNX Runtime rc.15 upgrade, then oar-ocr for PP-OCR and layout on DirectML.
+5. Upgrade lancedb to ≥ 0.31.0 and drop the #122 workaround.
+6. The `concurrent_pipeline_instances_do_not_duplicate_or_drop_generations`
+   ingest test failed once on Windows CI; watch it for flakiness.
+7. Local builds: the `crispsorter` crate does not compile on a 16 GB laptop
+   with desktop apps open. Build the Windows exe with
+   `.github/workflows/windows-gpu-test-build.yml` (on #117's branch) and use
+   the laptop only for short GPU checks.
+
 ## Current release and provider follow-up — 13 November 2026
 
 - Version 0.15.4 remains an unpublished standard release. Linux, Windows,
