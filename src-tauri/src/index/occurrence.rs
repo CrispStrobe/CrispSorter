@@ -267,23 +267,36 @@ impl LocalIndex {
         let mut by_scope = IdsByScope::new();
         let mut occupied = BTreeSet::new();
         for entries in entries.chunks(OCCURRENCE_LOOKUP_BATCH) {
-            let mut predicates = vec![document_id_filter(entries.iter().map(|(id, _)| id.as_str()))];
-            predicates.extend(entries.iter().filter(|(_, row)| !row.location_uri.is_empty()).map(|(_, row)| {
-                format!("(owner_id = {} AND location_uri = {})", sql_string(&row.owner_id), sql_string(&row.location_uri))
-            }));
-            let rows = self.table.query().only_if(predicates.join(" OR "))
+            let ids: BTreeSet<&str> = entries.iter().map(|(id, _)| id.as_str()).collect();
+            let scopes: BTreeSet<(&str, &str)> = entries.iter().filter(|(_, row)| !row.location_uri.is_empty())
+                .map(|(_, row)| (row.owner_id.as_str(), row.location_uri.as_str())).collect();
+            // Two IN lists over single columns instead of one conjunction per
+            // scope; the owner half of each scope is checked below. Only
+            // requested IDs and scopes are recorded, exactly as the
+            // per-scope conjunctions selected them. (Do not add Lance scalar
+            // indexes on these columns: with Lance 2.0 an indexed equality
+            // combined with another predicate and LIMIT can drop matching
+            // rows, which other queries on this table rely on.)
+            let mut predicate = document_id_filter(ids.iter().copied());
+            let locations: BTreeSet<&str> = scopes.iter().map(|(_, location)| *location).collect();
+            if !locations.is_empty() {
+                let locations = locations.into_iter().map(sql_string).collect::<Vec<_>>();
+                predicate.push_str(&format!(" OR location_uri IN ({})", locations.join(", ")));
+            }
+            let rows = self.table.query().only_if(predicate)
                 .select(lancedb::query::Select::Columns(vec!["owner_id".into(), "location_uri".into(), "doc_id".into()]))
                 .execute().await?.try_collect::<Vec<RecordBatch>>().await?;
             for batch in rows {
                 for row in 0..batch.num_rows() {
                     let id = string_at(&batch, "doc_id", row);
-                    occupied.insert(id.clone());
                     if let (Some(owner), Some(location)) = (str_col_opt(&batch, "owner_id"), str_col_opt(&batch, "location_uri")) {
-                        if !owner.is_null(row) && !location.is_null(row) {
+                        if !owner.is_null(row) && !location.is_null(row)
+                            && scopes.contains(&(owner.value(row), location.value(row))) {
                             let scope = (owner.value(row).to_owned(), location.value(row).to_owned());
-                            by_scope.entry(scope).or_default().insert(id);
+                            by_scope.entry(scope).or_default().insert(id.clone());
                         }
                     }
+                    if ids.contains(id.as_str()) { occupied.insert(id); }
                 }
             }
         }

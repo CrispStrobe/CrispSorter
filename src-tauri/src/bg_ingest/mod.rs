@@ -774,14 +774,58 @@ async fn ingest_one_inner(item: &PendingIngest, app: &AppHandle, log:&crate::ope
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64);
+    // Extraction options, settled before the source is read: they decide
+    // whether extraction can use the bytes of that single read.
+    let extract_opts = crate::extractors::ExtractOptions {
+        // P13.5 Phase 7 + follow-up: text-LID auto-fires when
+        // IndexConfig.translate_to is set (translation needs to know
+        // the source language).  Resolved to CLD3 above; None
+        // otherwise so users not using translation pay no LID cost.
+        // A standalone "tag every doc with language" setting (LID
+        // without translation) is queued — exposes its own
+        // IndexConfig field once there's UI for it.
+        text_lid_model: text_lid_model.clone(),
+        // P13.5 follow-up — index-time translation now reads its
+        // target language from IndexConfig.translate_to.  When
+        // unset, the extractor's MT pass is skipped (zero
+        // overhead, existing behaviour).  When set, the extractor
+        // runs MT after LID and stashes the result into
+        // ExtractedDocument.translated_text, which bg_ingest then
+        // passes through to RawDocument → LanceDB text_translated
+        // column (added by the v100 migration).  Backend is
+        // hard-coded to the m2m100 default for now; exposing
+        // translate_backend / translate_model in IndexConfig is a
+        // follow-up.
+        translate_to,
+        translate_backend: None,
+        translate_model: None,
+        audio_extraction_enabled,
+        ingest_audio_level: ingest_audio_level.clone(),
+        image_extraction_enabled,
+        ingest_image_level: ingest_image_level.clone(),
+        anydoc: anydoc_mode,
+        ..ocr_options
+    };
+
     // Content verification catches same-size edits within one timestamp tick
     // and files copied over an existing path with preserved timestamps.
+    // One read: the fingerprint, the file identity the writer compares under
+    // its lease instead of hashing again, and (for formats that parse bytes,
+    // up to SHARED_READ_BYTES) the bytes extraction uses. Skeleton and
+    // thin-client runs never extract, so they only stream the hash.
     log.step("fingerprinting",serde_json::Value::Null);
-    let source_hash = tokio::task::spawn_blocking({
+    let keep_bytes = if !skeleton_only && !cb_thin_client_mode
+        && crate::extractors::extracts_from_source_bytes(&p, &extract_opts) {
+        crate::index::source_read::SHARED_READ_BYTES
+    } else { 0 };
+    let mut source_read = tokio::task::spawn_blocking({
         let p = p.clone();
-        move || hash_source(&p)
+        move || crate::index::source_read::read_source(&p, keep_bytes)
     }).await.map_err(|e| format!("source hash task: {e}"))?
         .map_err(|e| format!("reading {}: {e}", p.display()))?;
+    let source_hash = source_read.sha256.clone();
+    let source_bytes = source_read.bytes.take();
+    let source_receipt = crate::index::ingest::SourceReceipt::from_read(p.clone(), &source_read);
     if let Some(local) = local.as_ref() {
         let owner_probe = item
             .owner_id
@@ -975,40 +1019,13 @@ async fn ingest_one_inner(item: &PendingIngest, app: &AppHandle, log:&crate::ope
     }
 
     // ── Extract with timeout (P10) ──────────────────────────────────────
-    let extract_opts = crate::extractors::ExtractOptions {
-        // P13.5 Phase 7 + follow-up: text-LID auto-fires when
-        // IndexConfig.translate_to is set (translation needs to know
-        // the source language).  Resolved to CLD3 above; None
-        // otherwise so users not using translation pay no LID cost.
-        // A standalone "tag every doc with language" setting (LID
-        // without translation) is queued — exposes its own
-        // IndexConfig field once there's UI for it.
-        text_lid_model: text_lid_model.clone(),
-        // P13.5 follow-up — index-time translation now reads its
-        // target language from IndexConfig.translate_to.  When
-        // unset, the extractor's MT pass is skipped (zero
-        // overhead, existing behaviour).  When set, the extractor
-        // runs MT after LID and stashes the result into
-        // ExtractedDocument.translated_text, which bg_ingest then
-        // passes through to RawDocument → LanceDB text_translated
-        // column (added by the v100 migration).  Backend is
-        // hard-coded to the m2m100 default for now; exposing
-        // translate_backend / translate_model in IndexConfig is a
-        // follow-up.
-        translate_to,
-        translate_backend: None,
-        translate_model: None,
-        audio_extraction_enabled,
-        ingest_audio_level: ingest_audio_level.clone(),
-        image_extraction_enabled,
-        ingest_image_level: ingest_image_level.clone(),
-        anydoc: anydoc_mode,
-        ..ocr_options
-    };
     log.step("extracting",serde_json::Value::Null);
     let extract_fut = tokio::task::spawn_blocking({
         let p = p.clone();
-        move || crate::extractors::extract_text_from_path_with_opts(&p, extract_opts)
+        move || match source_bytes {
+            Some(bytes) => crate::extractors::extract_from_source_bytes(&p, extract_opts, &bytes),
+            None => crate::extractors::extract_text_from_path_with_opts(&p, extract_opts),
+        }
     });
     let extract_result = tokio::time::timeout(
         Duration::from_secs(EXTRACTION_TIMEOUT_SECS),
@@ -1240,8 +1257,8 @@ async fn ingest_one_inner(item: &PendingIngest, app: &AppHandle, log:&crate::ope
             } else { None };
             log.step("committing_index",serde_json::Value::Null);
             let result = match &item.expected_doc_id {
-                Some(expected)=>pipeline.ingest_verified_document_for_occurrence(raw,p.clone(),expected.clone()).await,
-                None=>pipeline.ingest_verified_document(raw,p.clone()).await,
+                Some(expected)=>pipeline.ingest_read_document_for_occurrence(raw,source_receipt,expected.clone()).await,
+                None=>pipeline.ingest_read_document(raw,source_receipt).await,
             }.map_err(|e|e.to_string());
             if result.is_ok() {
                 if let Some(row) = cb_row {
