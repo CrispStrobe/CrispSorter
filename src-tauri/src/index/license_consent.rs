@@ -349,6 +349,7 @@ pub fn license_for_registry_name(name: &str) -> ModelLicense {
         | "paddleocr-vl-1.6"
         | "paddleocr-vl-1.6-q4k"
         | "paddleocr-vl-q4k"
+        | "pagecleave"
         | "pan-x4"
         | "paraphrase-multilingual-MiniLM-L12-v2"
         | "paraphrase-multilingual-MiniLM-L12-v2-iq4xs"

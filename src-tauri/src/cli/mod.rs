@@ -125,8 +125,8 @@ enum ModelsCmd {
         /// Document language (selects e.g. the Tesseract language model).
         #[arg(long)]
         language: Option<String>,
-        /// Also install specialist models: kie, math, layout.
-        #[arg(long = "with", value_parser = ["kie", "math", "layout"])]
+        /// Also install specialist models: kie, math, layout, documents.
+        #[arg(long = "with", value_parser = ["kie", "math", "layout", "documents"])]
         extras: Vec<String>,
     },
     /// Show the models an OCR engine needs and whether they are installed.
@@ -137,7 +137,7 @@ enum ModelsCmd {
         engine: String,
         #[arg(long)]
         language: Option<String>,
-        #[arg(long = "with", value_parser = ["kie", "math", "layout"])]
+        #[arg(long = "with", value_parser = ["kie", "math", "layout", "documents"])]
         extras: Vec<String>,
     },
 }
@@ -1686,11 +1686,26 @@ enum PdfCmd {
     Split {
         file: PathBuf,
         /// Comma-separated ranges, e.g. "1-5,6-10" (1-based).
-        #[arg(long)]
-        pages: String,
+        #[arg(long, required_unless_present = "documents")]
+        pages: Option<String>,
+        /// Find where each document starts and write one file per document.
+        #[arg(long, conflicts_with = "pages")]
+        documents: bool,
+        /// With --documents: score from 0 to 1 above which a page starts a
+        /// document (default: the model's own; lower finds more documents).
+        #[arg(long, requires = "documents")]
+        cut: Option<f64>,
         /// Output directory (default: same as input).
         #[arg(long)]
         out_dir: Option<PathBuf>,
+    },
+    /// Show where each document starts in a PDF, as ranges for `split --pages`.
+    /// Uses the PDF text layer; recognize scanned pages first. Writes no files.
+    Documents {
+        file: PathBuf,
+        /// Score from 0 to 1 above which a page starts a document.
+        #[arg(long)]
+        cut: Option<f64>,
     },
     /// Extract selected pages into a new PDF.
     Extract {
@@ -2191,6 +2206,18 @@ fn parse_page_spec(spec: &str, max_pages: usize) -> Result<Vec<usize>, String> {
         out.extend(start..end);
     }
     Ok(out)
+}
+
+/// Find the documents in a PDF; asks for the boundary model like other tools.
+fn cli_find_documents(file: &std::path::Path, cut: Option<f64>) -> Result<crate::doc_split::FoundDocuments, String> {
+    crate::doc_split::check_cut(cut)?;
+    crate::ocr_models::cli_ensure_extras(&[crate::doc_split::EXTRA.to_owned()])?;
+    let found = crate::doc_split::find_in_pdf(file, cut)?;
+    if found.pages_without_text > 0 {
+        eprintln!("{} of {} page(s) have no text layer; their boundaries are less reliable. Recognize the PDF first for better results.",
+            found.pages_without_text, found.page_count);
+    }
+    Ok(found)
 }
 
 /// Parse split ranges or single pages into 0-based, half-open pairs.
@@ -5917,9 +5944,23 @@ fn cmd_pdf(out: OutFormat, cmd: PdfCmd) -> Result<(), String> {
             eprintln!("Merged {} files → {} ({total} pages)", files.len(), out_path.display());
             Ok(())
         }
-        PdfCmd::Split { file, pages, out_dir } => {
-            let info = pdf_ops::pdf_info(&file)?;
-            let ranges = parse_split_ranges(&pages, info.page_count)?;
+        PdfCmd::Documents { file, cut } => {
+            let found = cli_find_documents(&file, cut)?;
+            match out {
+                OutFormat::Json => println!("{}", serde_json::to_string_pretty(&found).map_err(|e| e.to_string())?),
+                _ => println!("{}", found.ranges()),
+            }
+            Ok(())
+        }
+        PdfCmd::Split { file, pages, documents, cut, out_dir } => {
+            let ranges = match pages {
+                Some(pages) if !documents => parse_split_ranges(&pages, pdf_ops::pdf_info(&file)?.page_count)?,
+                _ => {
+                    let found = cli_find_documents(&file, cut)?;
+                    eprintln!("Found {} document(s): {}", found.documents.len(), found.ranges());
+                    found.zero_based()
+                }
+            };
             let dir = out_dir.unwrap_or_else(|| file.parent().unwrap_or(std::path::Path::new(".")).to_path_buf());
             let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "doc".into());
             let outputs = pdf_ops::split_pdf(&file, &ranges, &dir, &stem)?;
@@ -13122,6 +13163,18 @@ mod tests {
     #[test]
     fn parse_page_spec_whitespace() {
         assert_eq!(super::parse_page_spec(" 1 , 3 ", 10).unwrap(), vec![0, 2]);
+    }
+
+    #[test]
+    fn pdf_split_takes_either_ranges_or_found_documents() {
+        use clap::Parser;
+        let parse = |args: &[&str]| super::Cli::try_parse_from([&["crispsorter", "pdf"], args].concat()).is_ok();
+        assert!(parse(&["split", "a.pdf", "--pages", "1-3"]));
+        assert!(parse(&["split", "a.pdf", "--documents", "--cut", "0.3"]));
+        assert!(!parse(&["split", "a.pdf"]), "one of the two is required");
+        assert!(!parse(&["split", "a.pdf", "--pages", "1-3", "--documents"]));
+        assert!(!parse(&["split", "a.pdf", "--pages", "1-3", "--cut", "0.3"]));
+        assert!(parse(&["documents", "a.pdf"]));
     }
 
     // ── parse_split_ranges tests ──────────────────────────────────────

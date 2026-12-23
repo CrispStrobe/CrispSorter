@@ -1693,31 +1693,34 @@ fn build_pipeline(cfg: &super::OcrPipelineConfig) -> Result<crispembed::CrispOcr
                     .unwrap_or_else(|| vlm_default_model(&s.engine).to_string());
                 (resolve_checked(&m)?, String::new())
             };
-            Ok(crispembed::OcrStageSpec {
+            let cleanup = crispembed::OcrCleanupSpec {
+                enabled: s.cleanup.enabled,
+                deskew: s.cleanup.deskew,
+                crop_borders: s.cleanup.crop_borders,
+                whiten_background: s.cleanup.whiten_background,
+                binarize: s.cleanup.binarize,
+                binarize_method: s.cleanup.binarize_method,
+                sauvola_k: s.cleanup.sauvola_k,
+                sauvola_window: s.cleanup.sauvola_window,
+                morph_kernel: s.cleanup.morph_kernel,
+                border_threshold: s.cleanup.border_threshold,
+                deskew_max_angle: s.cleanup.deskew_max_angle,
+                denoise: s.cleanup.denoise,
+                // Options our settings do not surface keep the library's
+                // defaults: `deskew_consensus` cross-checks both skew
+                // detectors before rotating, and later releases expose the
+                // despeckle and black-area knobs they already applied.
+                ..Default::default()
+            };
+            // CrispEmbed releases after v0.17.21 (which `doc-split` requires)
+            // add detector fields whose zero defaults mean "unchanged", and a
+            // `Default`; the pinned release has neither.
+            macro_rules! stage { ($($rest:tt)*) => { crispembed::OcrStageSpec {
                 source_type: source_type_id(&s.source_type),
                 engine: eid,
                 model_a,
                 model_b,
-                cleanup: crispembed::OcrCleanupSpec {
-                    enabled: s.cleanup.enabled,
-                    deskew: s.cleanup.deskew,
-                    crop_borders: s.cleanup.crop_borders,
-                    whiten_background: s.cleanup.whiten_background,
-                    binarize: s.cleanup.binarize,
-                    binarize_method: s.cleanup.binarize_method,
-                    sauvola_k: s.cleanup.sauvola_k,
-                    sauvola_window: s.cleanup.sauvola_window,
-                    morph_kernel: s.cleanup.morph_kernel,
-                    border_threshold: s.cleanup.border_threshold,
-                    deskew_max_angle: s.cleanup.deskew_max_angle,
-                    // Required field added in CrispEmbed v0.16.1 (the tag both
-                    // workflows pin). Upstream's own `impl Default` sets it true
-                    // — cross-check both skew detectors before rotating — so
-                    // match that rather than invent a value. Not surfaced in our
-                    // settings yet; a follow-up if anyone needs it off.
-                    deskew_consensus: true,
-                    denoise: s.cleanup.denoise,
-                },
+                cleanup,
                 det_prob_threshold: s.det_prob_threshold,
                 det_box_threshold: s.det_box_threshold,
                 det_target_short: s.det_target_short,
@@ -1725,7 +1728,13 @@ fn build_pipeline(cfg: &super::OcrPipelineConfig) -> Result<crispembed::CrispOcr
                 vlm_prompt: s.vlm_prompt.clone(),
                 min_chars: s.min_chars,
                 min_confidence: s.min_confidence,
-            })
+                $($rest)*
+            } } }
+            #[cfg(feature = "doc-split")]
+            let spec = stage!(..Default::default());
+            #[cfg(not(feature = "doc-split"))]
+            let spec = stage!();
+            Ok(spec)
         })
         .collect::<Result<Vec<_>>>()?;
     // sr_model = None for now (text-SR pre-processor is wired in P20 #2).

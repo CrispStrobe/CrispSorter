@@ -32,6 +32,7 @@ mod ocr_extract;
 mod ocr_import_payload;
 pub(crate) mod ocr_atomic_output;
 mod ocr_photo;
+pub mod doc_split;
 mod ocr_reading_order;
 mod ocr_text_export;
 pub mod model_provisioning;
@@ -3804,6 +3805,7 @@ pub fn run() {
             ocr_workspace::ocr_workspace_import_bytes,
             ocr_workspace::ocr_workspace_cancel_import,
             ocr_workspace::ocr_workspace_assess_photo,
+            ocr_workspace::ocr_workspace_find_documents,
             ocr_workspace::ocr_workspace_transform,
             ocr_workspace::ocr_workspace_prepare,
             ocr_workspace::ocr_workspace_recognize,
@@ -3973,6 +3975,7 @@ pub fn run() {
             pdf_ops::tauri_commands::pdf_crop_pages,
             pdf_ops::tauri_commands::pdf_merge,
             pdf_ops::tauri_commands::pdf_split,
+            doc_split::pdf_find_documents,
             pdf_ops::tauri_commands::pdf_add_page_numbers,
             pdf_ops::tauri_commands::pdf_add_watermark,
             pdf_ops::tauri_commands::pdf_insert_blank_page,
@@ -4289,6 +4292,7 @@ pub fn run() {
             ocr_workspace::ocr_workspace_import_bytes,
             ocr_workspace::ocr_workspace_cancel_import,
             ocr_workspace::ocr_workspace_assess_photo,
+            ocr_workspace::ocr_workspace_find_documents,
             ocr_workspace::ocr_workspace_transform,
             ocr_workspace::ocr_workspace_prepare,
             ocr_workspace::ocr_workspace_recognize,
@@ -4437,6 +4441,7 @@ pub fn run() {
             pdf_ops::tauri_commands::pdf_crop_pages,
             pdf_ops::tauri_commands::pdf_merge,
             pdf_ops::tauri_commands::pdf_split,
+            doc_split::pdf_find_documents,
             pdf_ops::tauri_commands::pdf_add_page_numbers,
             pdf_ops::tauri_commands::pdf_add_watermark,
             pdf_ops::tauri_commands::pdf_insert_blank_page,

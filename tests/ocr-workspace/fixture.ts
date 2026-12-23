@@ -415,7 +415,7 @@ export function createFixtureClient(scenario:string): {client:WorkspaceClient;in
         if(control.failModelStorage)throw new Error('Fixture storage is busy in another application. Retry cleanup.');
     };
     const client:WorkspaceClient={
-        async capabilities(){note('capabilities');return {ocr:true,crispembed:true,pdf_import:true,formats:['pdf',...(archivalExport?['pdfa']:[]),'text','json','html','markdown','hocr','alto',...(wordExport?['docx','xlsx']:[])],archival_pdf_export:archivalExport,pdf_bidi_export:!rtlExport,docx_export:wordExport,pdfa_export_reason:archivalExport?undefined:'PDF/A-2b requires the archival-capable native renderer in this build.',engines:['auto','dbnet_trocr','surya','tesseract','got','glm','qwen2vl','qwen3vl','internvl2',...(nativeWord?['system_tesseract']:[])],...(nativeWord?{system_tesseract:{available:true,version:'synthetic fixture',languages:['eng']}}:{}),layout:true,kie:true,table:true,math:true,structured_docx:wordExport,structured_xlsx:wordExport,cpu_budget:true,cpu_budget_pixels:262144,photo_tools:true,camera_import:true,...(['mobile-models','mobile-storage','safe-overlays'].includes(scenario)?{mobile_model_store:true,default_engine:'tesseract',default_language:'eng',pdf_import:false}:{})};},
+        async capabilities(){note('capabilities');return {ocr:true,crispembed:true,pdf_import:true,formats:['pdf',...(archivalExport?['pdfa']:[]),'text','json','html','markdown','hocr','alto',...(wordExport?['docx','xlsx']:[])],archival_pdf_export:archivalExport,pdf_bidi_export:!rtlExport,docx_export:wordExport,pdfa_export_reason:archivalExport?undefined:'PDF/A-2b requires the archival-capable native renderer in this build.',engines:['auto','dbnet_trocr','surya','tesseract','got','glm','qwen2vl','qwen3vl','internvl2',...(nativeWord?['system_tesseract']:[])],...(nativeWord?{system_tesseract:{available:true,version:'synthetic fixture',languages:['eng']}}:{}),layout:true,kie:true,table:true,math:true,structured_docx:wordExport,structured_xlsx:wordExport,cpu_budget:true,cpu_budget_pixels:262144,photo_tools:true,camera_import:true,...(scenario==='documents'?{find_documents:true}:{}),...(['mobile-models','mobile-storage','safe-overlays'].includes(scenario)?{mobile_model_store:true,default_engine:'tesseract',default_language:'eng',pdf_import:false}:{})};},
         async modelStorage(){note('modelStorage');return copy(control.modelStorageReport);},
         async cleanModelStorage(){
             note('cleanModelStorage');await waitForStorage();
@@ -463,6 +463,11 @@ export function createFixtureClient(scenario:string): {client:WorkspaceClient;in
             return {source_uri:locationUri,name:locationUri.split('/').pop()!,pages:[{image_path:pagePath(4),width:1000,height:1400}]};
         },
         async importImage(name,bytes){note('importImage',{name,byteLength:bytes.length});return {source_uri:'/fixtures/captured-photo.png',name,pages:[{image_path:'/fixtures/captured-photo.png',width:1000,height:1400}]};},
+        async findDocuments(pages){
+            note('findDocuments',{pages:copy(pages)});
+            return {page_count:pages.length,pages_without_text:pages.filter(page=>!page.text.trim()).length,documents:[
+                {first_page:1,last_page:1,start_probability:1},{first_page:2,last_page:pages.length,start_probability:0.93}]};
+        },
         async assessPhoto(path){
             note('assessPhoto',{pagePath:path});
             return {width:1000,height:1400,sample_width:786,sample_height:1100,mean_luminance:173,contrast:58,sharpness:102,

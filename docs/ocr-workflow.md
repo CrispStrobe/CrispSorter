@@ -314,6 +314,7 @@ and field validation are planned in [OCR-07](ocr-roadmap.md#ocr-07-reusable-form
 | `ocr-review-diagnostics` | additive native review/provenance snapshots with the paired runtime |
 | `ocr-reviewed-pdf` | checked searchable PDF output with the matching updated native renderer |
 | `ocr-workspace` | paired `crispembed`, `pdf-render`, review diagnostics, and reviewed PDF capabilities |
+| `doc-split` | finding where each document starts in a page stack (`pagecleave` model); needs a CrispEmbed with the `crispembed_doc_split_*` ABI, so it is not in builds pinned to an older release |
 | `paddle-ocr` | legacy Tier-3 PaddleOCR fallback |
 
 ## Where the code lives
@@ -323,6 +324,7 @@ and field validation are planned in [OCR-07](ocr-roadmap.md#ocr-07-reusable-form
 | Page sourcing (TIFF/PDF → pages) | `src-tauri/src/extractors/page_source.rs` |
 | Pipeline call + region extraction | `src-tauri/src/extractors/ocr_crispembed.rs` |
 | Output formats / renderers | `src-tauri/src/extractors/ocr_render.rs` |
+| Document boundaries | `src-tauri/src/doc_split.rs`, `src/lib/ocr/documents.ts` |
 | Layout pass | `src-tauri/src/extractors/layout.rs` |
 | Dispatch + config | `src-tauri/src/extractors/mod.rs` (`OcrPipelineConfig`) |
 | CLI `ocr` command | `src-tauri/src/cli/mod.rs` (`cmd_ocr`) |

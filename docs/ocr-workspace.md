@@ -215,6 +215,39 @@ reported. On mobile, **Saving to a destination** means the system save dialog
 owns the operation. Finish or cancel there; the application waits for the
 provider copy before removing its private staging file.
 
+## Find documents in a stack
+
+A scan often holds several letters, invoices or forms in one run of pages.
+**Find documents**, under the page list, suggests where each one starts. It is
+optional, and it changes nothing: selecting a document selects its pages, so the
+existing export writes that document alone. The suggestion disappears when pages
+are added, moved or excluded, because it no longer describes the stack. Excluded
+pages are left out.
+
+The model reads the reviewed text of each page and a small grey picture of it, so
+recognize the pages first. Without text the result rests on the pictures and is
+much less reliable; the notice says how many pages had none. It is a compact
+tree model (`pagecleave`, Apache-2.0, 1.3 MB) that runs on the CPU, and the app
+asks before downloading it.
+
+For a PDF that already has a text layer, the PDF editor's **Split into files**
+tool has the same button, which fills in the page ranges for checking. On the
+command line:
+
+```sh
+crispsorter pdf documents stack.pdf               # pages, documents and scores as JSON
+crispsorter -f text pdf documents stack.pdf       # prints e.g. 1-3,4,5-9
+crispsorter pdf split stack.pdf --documents       # writes one PDF per document
+```
+
+`--cut` takes a score from 0 to 1; a lower value finds more documents. Missing
+models follow the usual rule: `--yes`, a prompt, or
+`crispsorter models pull <engine> --with documents`.
+
+These controls appear only in builds with the `doc-split` feature. It needs a
+CrispEmbed library with the `crispembed_doc_split_*` functions, which is newer
+than the release the shipped builds currently pin.
+
 The **Prepare photo** controls are advertised only with `ocr-photo-tools`,
 included in `ocr-workspace`, and require the matching CrispEmbed source and native
 library. Camera byte import and ordinary image review remain available without

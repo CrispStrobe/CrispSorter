@@ -192,7 +192,7 @@ fn builtin_requirements(config: &OcrPipelineConfig, extras: &[String]) -> Vec<Mo
 }
 
 /// Every model a resolved OCR configuration needs, plus explicit extras
-/// (`kie`, `math`, `layout`) for specialist tools.
+/// (`kie`, `math`, `layout`, `documents`) for specialist tools.
 pub fn requirements(config: &OcrPipelineConfig, extras: &[String]) -> Vec<ModelRequirement> {
     #[cfg(feature = "crispembed")]
     let mut list = crate::extractors::ocr_crispembed::required_models(config);
@@ -219,6 +219,7 @@ fn extra_requirements(extras: &[String]) -> Vec<ModelRequirement> {
             "kie" => { add("dbnet-det", "text detection", "kie"); add("trocr-printed", "text recognition", "kie"); add("lilt-funsd", "key information extraction", "kie"); }
             "math" => add("ppformulanet-l", "formula recognition", "math"),
             "layout" => add("layout-heron", "layout detection", "layout"),
+            crate::doc_split::EXTRA if crate::doc_split::available() => add(crate::doc_split::MODEL, "document boundaries", crate::doc_split::EXTRA),
             _ => {}
         }
     }
@@ -755,7 +756,9 @@ fn registry_install_item(name: &str) -> Result<InstallItem, String> {
     let info = crispembed::CrispEmbed::model_download_info(name)?
         .ok_or_else(|| format!("'{name}' is not a registered model name."))?;
     let artifact = |file: crispembed::ModelDownloadFile, primary: bool| Artifact {
-        filename: file.filename, url: file.url, sha256: file.sha256.unwrap_or_default().to_ascii_lowercase(), primary, gguf: true,
+        // PageCleave ships its trees as JSON; the checksum still pins the bytes.
+        gguf: !file.filename.to_ascii_lowercase().ends_with(".json"),
+        filename: file.filename, url: file.url, sha256: file.sha256.unwrap_or_default().to_ascii_lowercase(), primary,
     };
     let mut files = vec![artifact(info.primary, true)];
     files.extend(info.companions.into_iter().map(|file| artifact(file, false)));
@@ -924,7 +927,7 @@ pub struct PlanRequest {
 }
 
 fn validate_extras(extras: &[String]) -> Result<(), String> {
-    if extras.len() > 8 || extras.iter().any(|e| !["kie", "math", "layout"].contains(&e.as_str())) {
+    if extras.len() > 8 || extras.iter().any(|e| !["kie", "math", "layout", crate::doc_split::EXTRA].contains(&e.as_str())) {
         return Err("Unknown OCR model extra.".into());
     }
     Ok(())
@@ -1190,6 +1193,28 @@ mod tests {
             assert!(list.is_empty(), "no native models in a build without CrispEmbed");
         }
         assert!(validate_extras(&["unknown".into()]).is_err());
+    }
+
+    #[test]
+    fn the_document_finder_is_planned_only_where_it_is_built() {
+        let extras = [crate::doc_split::EXTRA.to_owned()];
+        assert!(validate_extras(&extras).is_ok());
+        let names: Vec<String> = extra_requirements(&extras).into_iter().map(|m| m.name).collect();
+        assert_eq!(names, if crate::doc_split::available() { vec![crate::doc_split::MODEL.to_owned()] } else { vec![] });
+        assert_eq!(crate::index::license_consent::license_for_registry_name(crate::doc_split::MODEL),
+            crate::index::license_consent::ModelLicense::Permissive);
+    }
+
+    /// PageCleave is a JSON file: checksummed like every model, without the
+    /// GGUF check that would reject it.
+    #[cfg(feature = "doc-split")]
+    #[test]
+    fn the_document_finder_installs_as_checksummed_json() {
+        let item = registry_install_item(crate::doc_split::MODEL).unwrap();
+        assert_eq!(item.files.len(), 1);
+        assert!(item.files[0].primary && !item.files[0].gguf && item.files[0].filename.ends_with(".json"));
+        assert_eq!(item.files[0].sha256.len(), 64);
+        assert!(registry_install_item("dbnet-det").unwrap().files[0].gguf);
     }
 
     #[test]

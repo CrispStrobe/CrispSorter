@@ -41,6 +41,8 @@ export interface Capabilities {
 	ocr: boolean;
 	ocr_tiers: string[];
 	pdf_render: boolean;
+	/** Finding where each document starts in a PDF. */
+	doc_split: boolean;
 	pdf_zpdf: boolean;
 
 	asr: boolean;
@@ -86,6 +88,7 @@ const UNKNOWN: Capabilities = {
 	ocr: false,
 	ocr_tiers: [],
 	pdf_render: false,
+	doc_split: false,
 	pdf_zpdf: false,
 	asr: false,
 	tts: false,

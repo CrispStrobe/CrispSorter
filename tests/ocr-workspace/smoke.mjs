@@ -1536,6 +1536,26 @@ if (process.argv.includes('--serve')) {
             assert.deepEqual(await page.evaluate(() => [window.ocrSmoke.completedExports, window.ocrSmoke.cancelledExports, window.ocrSmoke.activeNative]), [1, 0, 0]);
         });
 
+        await test('found documents select their pages for export and expire when the stack changes', 'documents', async page => {
+            await page.getByRole('button', { name: 'Find documents', exact: true }).click();
+            const finder = page.getByRole('region', { name: 'Documents in this stack', exact: true });
+            const second = finder.getByRole('button', { name: /^Document 2/ });
+            await second.waitFor();
+            assert.equal(await finder.getByRole('button', { name: /^Document \d/ }).count(), 2);
+            const before = await page.evaluate(() => window.ocrSmoke.initialProject.pages.map(p => p.id));
+            const call = await page.evaluate(() => window.ocrSmoke.calls.find(c => c.method === 'findDocuments').data.pages);
+            assert.equal(call.length, 3);
+            assert.ok(call[0].text.includes('Inv0ice NS-2026-1042'), 'the current reviewed text is sent');
+            await second.click();
+            await page.getByText(/^2 pages selected\./).waitFor();
+            assert.equal(await second.getAttribute('aria-pressed'), 'true');
+            await page.getByText('2 selected', { exact: true }).waitFor();
+            await page.screenshot({ path: path.join(output, 'ocr-found-documents.png') });
+            const saved = await saveSnapshot(page);
+            assert.deepEqual(saved.pages.map(p => p.id), before, 'finding documents does not change the project');
+            await page.getByRole('button', { name: 'Move page down', exact: true }).click();
+            await finder.getByRole('button', { name: /^Document \d/ }).first().waitFor({ state: 'detached' });
+        });
         await test('camera import validates the file and opens a preserved photo without starting recognition', 'review', async page => {
             await page.setViewportSize({ width: 390, height: 844 });
             const camera = page.getByLabel('Camera photo file', { exact: true });

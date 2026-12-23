@@ -86,6 +86,8 @@ pub struct Capabilities {
     /// Scanned-PDF rasterisation (pdfium). Without it, PDF OCR falls back
     /// to whole-file Tesseract, which a sandboxed build also lacks.
     pub pdf_render: bool,
+    /// Finding where each document starts in a PDF (CrispEmbed PageCleave).
+    pub doc_split: bool,
     /// Password decryption, xref repair and linearisation (zpdf).
     pub pdf_zpdf: bool,
 
@@ -196,6 +198,7 @@ pub fn capabilities() -> Capabilities {
         ocr: !tiers.is_empty(),
         ocr_tiers: tiers,
         pdf_render: cfg!(feature = "pdf-render"),
+        doc_split: cfg!(all(feature = "doc-split", feature = "pdf-render")),
         pdf_zpdf: cfg!(feature = "pdf-zpdf"),
 
         asr,
@@ -249,6 +252,7 @@ impl Capabilities {
         add("launch-local-servers", self.launch_local_servers);
         add("ocr", self.ocr);
         add("pdf-render", self.pdf_render);
+        add("doc-split", self.doc_split);
         add("pdf-zpdf", self.pdf_zpdf);
         add("asr", self.asr);
         add("tts", self.tts);
