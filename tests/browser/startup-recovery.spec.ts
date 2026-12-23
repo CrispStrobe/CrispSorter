@@ -123,9 +123,10 @@ test('capability failures stay visible and gated through malformed retries until
     const addFiles = page.locator('.batch-container').getByRole('button', { name: 'Add files', exact: true });
     const ocr = page.locator('.main-nav').getByRole('button', { name: 'OCR', exact: true });
     await expect(notice).toBeVisible();
+    // Until the saved batch is restored, the empty Inbox shows a second Add files button.
+    await expect(page.locator('.batch-container .file-name')).toHaveText('Pending scan.png');
     await expect(addFiles).toBeDisabled();
     await expect(ocr).toHaveCount(0);
-    await expect(page.locator('.batch-container .file-name')).toHaveText('Pending scan.png');
     await expect.poll(() => startupCalls(page)).toEqual({ capabilities: 1, session: 1, fileListener: 1, syncListener: 1, indexConfig: 1 });
 
     await page.evaluate(() => { (window as any).__startupFaults.capabilities = 'invalid'; });
