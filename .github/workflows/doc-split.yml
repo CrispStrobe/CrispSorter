@@ -95,7 +95,7 @@ jobs:
       - name: Library tests with the feature on
         working-directory: repos/CrispSorter
         run: |
-          for filter in doc_split:: ocr_models:: capabilities:: page_source:: parse_split_ranges; do
+          for filter in doc_split:: ocr_models:: capabilities:: page_source:: parse_split_ranges pdf_split_takes; do
             cargo test -p crispsorter --lib --features crispembed,pdf-render,doc-split "$filter"
           done
       - name: Find and split documents through the CLI

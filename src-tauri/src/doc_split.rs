@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 pub const MODEL: &str = "pagecleave";
 pub const EXTRA: &str = "documents";
 /// The picture features were trained on 150 dpi renders.
-#[cfg(any(test, all(feature = "doc-split", feature = "pdf-render")))]
+#[cfg(all(feature = "doc-split", feature = "pdf-render"))]
 const RENDER_DPI: f32 = 150.0;
 pub const UNAVAILABLE: &str =
     "Finding documents requires a build with document splitting enabled (the `doc-split` feature and a matching CrispEmbed library).";

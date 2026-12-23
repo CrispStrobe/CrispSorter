@@ -1693,7 +1693,7 @@ enum PdfCmd {
         documents: bool,
         /// With --documents: score from 0 to 1 above which a page starts a
         /// document (default: the model's own; lower finds more documents).
-        #[arg(long, requires = "documents")]
+        #[arg(long, conflicts_with = "pages")]
         cut: Option<f64>,
         /// Output directory (default: same as input).
         #[arg(long)]
