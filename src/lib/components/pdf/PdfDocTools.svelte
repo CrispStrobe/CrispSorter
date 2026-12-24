@@ -20,6 +20,9 @@
     import { parseRange, parseSplitRanges } from './types';
     import { requireCurrentDocument } from './actionRunner';
     import type { OperationName } from '$lib/operationLog';
+    import { caps } from '$lib/capabilities';
+    import { askForModels } from '$lib/ocr/modelGate';
+    import { plannedFromError } from '$lib/ocr/modelManager';
 
     let { tool, session, selected, ctx, busy = false }: {
         tool: DocTool;
@@ -125,6 +128,24 @@
             return await invoke<string[]>('pdf_split', { path: tmp, ranges, outDir: dir, stem });
         }, 'pdf.split', true);
         if (outputs) ctx.notify(`${t.split_done.replace('{n}', String(outputs.length))}: ${outputs.join(', ')}`);
+    }
+
+    /** Suggest the ranges; the user checks them before splitting. */
+    async function findDocuments() {
+        const expected = session;
+        const suggest = async () => await invoke<{ ranges: string; found: { documents: unknown[]; pages_without_text: number } }>(
+            'pdf_find_documents', { path: await ctx.exportTemp(), cut: null });
+        const result = await run(t.find_documents, async () => {
+            try { return await suggest(); } catch (failure) {
+                const missing = plannedFromError(failure);
+                if (!missing) throw failure;
+                return await askForModels(missing, t.find_documents) ? await suggest() : null;
+            }
+        }, 'pdf.documents');
+        if (!result || !current(expected)) return;
+        splitSpec = result.ranges;
+        ctx.notify([t.documents_found.replace('{n}', String(result.found.documents.length)),
+            ...(result.found.pages_without_text ? [t.documents_without_text.replace('{n}', String(result.found.pages_without_text))] : [])].join(' '));
     }
 
     // ── Page numbers ────────────────────────────────────────────────────
@@ -432,6 +453,7 @@
 
     {:else if tool === 'split'}
         <label>{tt.ranges} <input type="text" bind:value={splitSpec} placeholder="1-5,6-10" class="dt-in" /></label>
+        {#if $caps.doc_split}<button class="dt-btn" disabled={busy || session.origins.length < 2} onclick={findDocuments}>{t.find_documents}</button>{/if}
         <button class="dt-btn dt-go" onclick={doSplit}>{tt.split_now}</button>
         <span class="dt-hint">{t.split_hint}</span>
 

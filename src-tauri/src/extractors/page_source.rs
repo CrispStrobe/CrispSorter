@@ -426,7 +426,7 @@ pub fn rasterize_pdf(path: &Path) -> Result<PageImages> {
     let tmp = tempfile::tempdir().context("temp dir for PDF pages")?;
     let mut paths = Vec::new();
     let mut physical_sizes = Vec::new();
-    visit_pdf_frames(path, FrameLimits::Standard, |idx, _total, image, size| {
+    visit_pdf_frames(path, FrameLimits::Standard, None, |idx, _total, image, size| {
         let out = tmp.path().join(format!("page_{idx}.png"));
         image.save(&out).with_context(|| format!("saving PDF page {idx}"))?;
         paths.push(out);
@@ -440,6 +440,8 @@ pub fn rasterize_pdf(path: &Path) -> Result<PageImages> {
 fn visit_pdf_frames(
     path: &Path,
     limits: FrameLimits,
+    // `None` picks an OCR-optimal resolution per page.
+    fixed_dpi: Option<f32>,
     mut emit: impl FnMut(usize, Option<usize>, image::DynamicImage, Option<(f64, f64)>) -> Result<()>,
 ) -> Result<()> {
     use pdfium_render::prelude::*;
@@ -463,7 +465,7 @@ fn visit_pdf_frames(
         // falling back to ~200 DPI. Render pixel-width = page width (points)
         // × DPI / 72. This avoids upsampling a low-res scan into a huge image
         // and avoids losing detail on a high-res one (vs the old fixed 1654 px).
-        let dpi = ocr_render_dpi(&path_str, i as i32);
+        let dpi = fixed_dpi.unwrap_or_else(|| ocr_render_dpi(&path_str, i as i32));
         let target_w = pdf_render_width(page.width().value, page.height().value, dpi, limits)
             .with_context(|| format!("PDF page {}", i + 1))?;
         let cfg = PdfRenderConfig::new().set_target_width(target_w);
@@ -486,6 +488,13 @@ fn visit_pdf_frames(
         emit(i, Some(page_count), image::DynamicImage::ImageRgba8(img), size)?;
     }
     Ok(())
+}
+
+/// Every PDF page in order, rendered at one resolution. The PDFium lock is held
+/// throughout, so `visit` must not enter PDFium.
+#[cfg(all(feature = "pdf-render", feature = "doc-split"))]
+pub(crate) fn visit_pdf_rgb(path: &Path, dpi: f32, mut visit: impl FnMut(image::RgbImage) -> Result<()>) -> Result<()> {
+    visit_pdf_frames(path, FrameLimits::Rgb, Some(dpi), |_, _, image, _| visit(image.into_rgb8()))
 }
 
 #[cfg(any(feature = "pdf-render", test))]
@@ -604,7 +613,7 @@ fn visit_document_frames(
 ) -> Result<()> {
     match ext {
         #[cfg(feature = "pdf-render")]
-        "pdf" => visit_pdf_frames(path, limits, emit),
+        "pdf" => visit_pdf_frames(path, limits, None, emit),
         #[cfg(not(feature = "pdf-render"))]
         "pdf" => anyhow::bail!("PDF rasterization requires the `pdf-render` cargo feature"),
         "tif" | "tiff" => visit_tiff_frames(path, limits, emit),

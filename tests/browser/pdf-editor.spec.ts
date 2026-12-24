@@ -112,6 +112,13 @@ async function pdfFixture(page: Page) {
                     await wait('preview');
                     return path;
                 }
+                if (command === 'build_capabilities' && root.__pdfDocSplit) return { ...await original(command, args, options), doc_split: true };
+                if (command === 'pdf_find_documents') {
+                    await wait('documents');
+                    return { ranges: '1,2', found: { page_count: 2, pages_without_text: 1, documents: [
+                        { first_page: 1, last_page: 1, start_probability: 1 }, { first_page: 2, last_page: 2, start_probability: 0.9 }] } };
+                }
+                if (command === 'pdf_split') return args.ranges.map((_: unknown, i: number) => `/fixtures/part-${i + 1}.pdf`);
                 if (command === 'pdf_read_form_fields') {
                     if (root.__pdfFormFailure) throw new Error('Private form /private/password=secret could not be read');
                     return [];
@@ -246,6 +253,31 @@ test('edited previews are shared and Save refreshes them before text-layer expor
     expect(exported).toMatchObject({ outPath: '/fixtures/export.txt', format: 'text' });
     expect(exported.path).toMatch(/^\/fixtures\/snapshots\/\d+\/saved\.pdf$/);
     expect(await calls(page, 'ocr_extract_image')).toHaveLength(0);
+});
+
+test('found documents fill the split ranges for review and do not split by themselves', async ({ page }) => {
+    await page.addInitScript(() => { (window as any).__pdfDocSplit = true; });
+    await pdfFixture(page); await openPdf(page);
+    await page.locator('.pe-toolbar').getByRole('button', { name: 'Tools', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Split into files', exact: true }).click();
+    await page.locator('.dt-bar').getByRole('button', { name: 'Find documents', exact: true }).click();
+    await expect(page.locator('.dt-bar input[type=text]')).toHaveValue('1,2');
+    await expect(page.locator('.pe')).toContainText('Found 2 document(s). Check the ranges before splitting. 1 page(s) have no text layer');
+    const request = (await calls(page, 'pdf_find_documents'))[0].args;
+    expect(request.path).toMatch(/^\/fixtures\/snapshots\//);
+    expect(request.cut).toBeNull();
+    expect(await calls(page, 'pdf_split')).toHaveLength(0);
+    await page.locator('.dt-bar').getByRole('button', { name: 'Split', exact: true }).click();
+    await expect.poll(() => calls(page, 'pdf_split')).toHaveLength(1);
+    expect((await calls(page, 'pdf_split'))[0].args.ranges).toEqual([[0, 1], [1, 2]]);
+});
+
+test('the split tool offers no document finder in a build without it', async ({ page }) => {
+    await pdfFixture(page); await openPdf(page);
+    await page.locator('.pe-toolbar').getByRole('button', { name: 'Tools', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Split into files', exact: true }).click();
+    await expect(page.locator('.dt-bar').getByRole('button', { name: 'Split', exact: true })).toBeVisible();
+    await expect(page.locator('.dt-bar').getByRole('button', { name: 'Find documents', exact: true })).toHaveCount(0);
 });
 
 test('malformed insertion ranges cannot silently turn into all-pages insertion', async ({ page }) => {

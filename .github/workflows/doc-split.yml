@@ -1,0 +1,110 @@
+name: Document splitting
+
+# The `doc-split` feature needs a CrispEmbed newer than the pinned release, so
+# no other job compiles it. This one builds the matching library from source and
+# runs the feature end to end: native model, model manager, PDF and CLI.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - src-tauri/Cargo.toml
+      - src-tauri/src/doc_split.rs
+      - src-tauri/src/pdf_ops.rs
+      - src-tauri/src/ocr_models.rs
+      - src-tauri/src/extractors/page_source.rs
+      - src-tauri/src/extractors/pdf.rs
+      - scripts/check_doc_split_cli.py
+      - .github/workflows/doc-split.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # First CrispEmbed commit with the crispembed_doc_split_* ABI. Drop this pin,
+  # and add `doc-split` to the shipped feature lists, once the release pin in
+  # scripts/crispembed-runtime-lock.json includes it.
+  CRISPEMBED_COMMIT: b8fa08294b21fa7cd753c8d0cd4ed4b92c223dd8
+  CRISPASR_REF: v0.8.32
+  CRISPDOCX_REF: ddf7830d8d92e6b59b10874d144a59f163a256e1
+  CARGO_NET_RETRY: '10'
+  CARGO_HTTP_MULTIPLEXING: 'false'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  RUST_MIN_STACK: '16777216'
+
+jobs:
+  linux:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repos/CrispSorter
+      - uses: actions/checkout@v4
+        with:
+          repository: CrispStrobe/CrispEmbed
+          ref: ${{ env.CRISPEMBED_COMMIT }}
+          submodules: recursive
+          path: repos/CrispEmbed
+      - uses: actions/checkout@v4
+        with:
+          repository: CrispStrobe/CrispASR
+          ref: ${{ env.CRISPASR_REF }}
+          path: repos/CrispASR
+      - uses: actions/checkout@v4
+        with:
+          repository: CrispStrobe/crisp-docx
+          ref: ${{ env.CRISPDOCX_REF }}
+          path: repos/crisp-docx
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf protobuf-compiler libssl-dev
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pymupdf pypdfium2
+      - name: Build the matching CrispEmbed library
+        run: |
+          cmake -G Ninja -S repos/CrispEmbed -B repos/CrispEmbed/build \
+            -DCMAKE_BUILD_TYPE=Release -DCRISPEMBED_BUILD_SHARED=ON \
+            -DCRISPEMBED_NATIVE=OFF -DGGML_NATIVE=OFF -DGGML_BLAS=OFF
+          cmake --build repos/CrispEmbed/build --target crispembed-shared --parallel
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: repos/CrispSorter -> target
+          cache-on-failure: true
+      - name: Set library paths
+        run: |
+          build="$GITHUB_WORKSPACE/repos/CrispEmbed/build"
+          pdfium="$("$RUNNER_TEMP/venv/bin/python" -c 'import pathlib, pypdfium2_raw; print(pathlib.Path(pypdfium2_raw.__file__).parent)')"
+          test -f "$pdfium/libpdfium.so"
+          {
+            echo "CRISPEMBED_SYS_LIB_DIR=$build"
+            echo "LD_LIBRARY_PATH=$build:$build/ggml/src:$pdfium"
+            echo "CRISPEMBED_CACHE_DIR=$RUNNER_TEMP/models"
+            echo "CRISPSORTER_ACCEPT_INTENDED_PURPOSE=1"
+          } >> "$GITHUB_ENV"
+          mkdir -p repos/CrispSorter/build repos/CrispSorter/src-tauri/bin "$RUNNER_TEMP/models"
+          touch repos/CrispSorter/src-tauri/bin/.gitkeep
+      - name: Library tests with the feature on
+        working-directory: repos/CrispSorter
+        run: |
+          for filter in doc_split:: ocr_models:: capabilities:: page_source:: parse_split_ranges pdf_split_takes; do
+            cargo test -p crispsorter --lib --features crispembed,pdf-render,doc-split "$filter"
+          done
+      - name: Find and split documents through the CLI
+        working-directory: repos/CrispSorter
+        run: |
+          cargo build -p crispsorter --bin crispsorter --features crispembed,pdf-render,doc-split
+          "$RUNNER_TEMP/venv/bin/python" scripts/check_doc_split_cli.py --cli target/debug/crispsorter
+      - name: Check the model on fixed page text
+        working-directory: repos/CrispSorter
+        env:
+          CRISPSORTER_TEST_PAGECLEAVE_MODEL: ${{ runner.temp }}/models/pagecleave-tiny.json
+        run: cargo test -p crispsorter --lib --features crispembed,pdf-render,doc-split doc_split::tests::live_model -- --ignored

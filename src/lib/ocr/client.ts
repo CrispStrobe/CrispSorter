@@ -1,4 +1,5 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import type { DocumentPageInput, FoundDocuments } from "./documents";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
@@ -34,6 +35,8 @@ export interface WorkspaceCapabilities {
   table: boolean;
   math: boolean;
   photo_tools?: boolean;
+  /** Finding where each document starts is available in this build. */
+  find_documents?: boolean;
   camera_import?: boolean;
   mobile_model_store?: boolean;
   default_engine?: string;
@@ -244,6 +247,8 @@ export interface WorkspaceClient {
   importDocument(locationUri: string, options?: ImportOptions): Promise<ImportedDocument>;
   importImage?(name: string, bytes: Uint8Array, options?: ImportOptions): Promise<ImportedDocument>;
   assessPhoto?(pagePath: string): Promise<PhotoAssessment>;
+  /** Suggest document boundaries in page order; changes nothing. */
+  findDocuments?(pages: DocumentPageInput[], cut?: number): Promise<FoundDocuments>;
   installMobileModels?(language: string, onProgress?: (progress: ModelDownloadProgress) => void): Promise<string[]>;
   modelStorage?(): Promise<ModelStorageReport>;
   cleanModelStorage?(): Promise<ModelStorageCleanup>;
@@ -476,6 +481,9 @@ export const workspaceClient: WorkspaceClient = {
   }, operation), result => ({ pages: result.pages.length })),
   importImage: (name, bytes, options) => runOperation("ocr.import", { kind: "image", bytes: bytes.byteLength }, operation => trackedImport(options, requestId => importPayload("ocr_workspace_import_image", name, bytes, undefined, requestId), operation), result => ({ pages: result.pages.length })),
   assessPhoto: (pagePath) => invoke("ocr_workspace_assess_photo", { pagePath }),
+  findDocuments: (pages, cut) => runOperation("ocr.documents", { pages: pages.length }, () =>
+    invoke<FoundDocuments>("ocr_workspace_find_documents", { pages, cut: cut ?? null }),
+    result => ({ pages: result.page_count, documents: result.documents.length })),
   modelStorage: () => invoke("ocr_workspace_model_storage"),
   cleanModelStorage: () => invoke("ocr_workspace_clean_model_storage"),
   removeMobileModel: (name, expectedVersion) => invoke("ocr_workspace_remove_mobile_model", { name, expectedVersion }),

@@ -314,6 +314,9 @@ crispsorter pdf info report.pdf                        # pages, size, metadata
 crispsorter pdf text report.pdf                        # the text layer (use `ocr` for scans)
 crispsorter pdf merge a.pdf b.pdf --out both.pdf
 crispsorter pdf extract book.pdf --pages 3,7-9 --out excerpt.pdf
+crispsorter -f text pdf documents stack.pdf            # where each document starts, e.g. 1-3,4,5-9
+crispsorter pdf split stack.pdf --documents --out-dir split/   # one PDF per document
+#   Builds with the `doc-split` feature; see docs/ocr-workspace.md.
 crispsorter pdf compress scan.pdf --out smaller.pdf    # deflate streams + pack objects
 #   Images are never recompressed; reports what it actually deflated, and
 #   discards the output if the page count or catalog changed.

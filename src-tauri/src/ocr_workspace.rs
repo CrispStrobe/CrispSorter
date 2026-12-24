@@ -271,6 +271,7 @@ pub fn ocr_workspace_capabilities() -> Value {
         "ocr": available, "crispembed": native,
         "system_tesseract": system,
         "camera_import": true, "photo_tools": cfg!(feature = "ocr-photo-tools"),
+        "find_documents": crate::doc_split::available(),
         "mobile_model_store": crate::model_provisioning::enabled(),
         "default_engine": if crate::model_provisioning::enabled() { "tesseract" } else { "auto" },
         "default_language": if crate::model_provisioning::enabled() { "eng" } else { "auto" },
@@ -409,6 +410,38 @@ pub async fn ocr_workspace_assess_photo(app: tauri::AppHandle, page_path: String
         else { crate::ocr_photo::assess(&image) }
     }).await
         .map_err(|e| format!("Photo assessment worker: {e}"))?
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocumentPage { image_path: String, #[serde(default)] text: String }
+
+/// Suggest where each document starts, from the reviewed text and the current
+/// page pictures. The project is not changed.
+#[tauri::command]
+pub async fn ocr_workspace_find_documents(
+    app: tauri::AppHandle, pages: Vec<DocumentPage>, cut: Option<f64>,
+) -> Result<crate::doc_split::FoundDocuments, String> {
+    if pages.is_empty() || pages.len() > MAX_PAGES {
+        return Err(format!("Choose between 1 and {MAX_PAGES} pages."));
+    }
+    let root = workspace_root(&app)?;
+    tokio::task::spawn_blocking(move || find_documents(&root, &pages, cut)).await
+        .map_err(|e| format!("Document finder worker: {e}"))?
+}
+
+fn find_documents(root: &Path, pages: &[DocumentPage], cut: Option<f64>) -> Result<crate::doc_split::FoundDocuments, String> {
+    let log = OperationLog::start("ocr.documents", json!({"pages": pages.len()}));
+    let result = pages.iter().map(|page| managed_page(root, &page.image_path)).collect::<Result<Vec<_>, _>>().and_then(|paths| {
+        let texts: Vec<String> = pages.iter().map(|page| page.text.clone()).collect();
+        crate::doc_split::find_in_pages(&texts, cut, |index| {
+            decode_page(&paths[index]).map(|image| opaque_page(&image).into_rgb8())
+        })
+    });
+    match &result {
+        Ok(found) => log.succeed(json!({"pages": found.page_count, "documents": found.documents.len()})),
+        Err(_) => log.fail("documents_not_found"),
+    }
+    result
 }
 
 fn import_document(root: &Path, path: &Path) -> Result<ImportedDocument, String> {

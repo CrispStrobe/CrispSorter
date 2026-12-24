@@ -65,6 +65,8 @@
   } from "lucide-svelte";
   import PageCanvas from "./ocr/PageCanvas.svelte";
   import PhotoPreparation from "./ocr/PhotoPreparation.svelte";
+  import DocumentFinder from "./ocr/DocumentFinder.svelte";
+  import { documentPageInput, documentPages, pageDocuments, type FoundDocuments, type PageDocument } from "$lib/ocr/documents";
   import ModelStorage from "./ocr/ModelStorage.svelte";
   import { CORNER_NAMES, captureFileError, initialPhotoQuad, photoQuadError, type PhotoQuad } from "$lib/ocr/photo";
   import { beginBatch, updateBatchPhase, updateBatchPage, batchPageIsCurrent, resumeBatch, type BatchOptions } from "$lib/ocr/batch";
@@ -227,6 +229,9 @@
   let photoFocusCoordinatesOpen = $state(false);
   let photoQuad = $state<PhotoQuad>(initialPhotoQuad(100, 100));
   let photoAssessment = $state<PhotoAssessment | null>(null);
+  /** Suggested documents for the page stack they were computed from. */
+  let foundDocuments = $state<{ ids: string[]; found: FoundDocuments } | null>(null);
+  let findingDocuments = $state(false);
   let photoAngle = $state(0);
   let modelProgress = $state("");
   let modelStorageRevision = $state(0);
@@ -858,6 +863,7 @@
     proofreadingOpen = false;
     correctionDraft = null;
     checkedPages = [];
+    foundDocuments = null;
     extractionSelection = {};
     officeOptions = emptyOfficeExportOptions();
     workbookOptions = emptyWorkbookOptions();
@@ -1033,6 +1039,43 @@
     importStopping = true;
     busy = "Stopping import after the current step…";
     importController.abort();
+  }
+  // Null again as soon as pages are added, moved or excluded.
+  const documentList = $derived(foundDocuments ? pageDocuments(project, foundDocuments.ids, foundDocuments.found) : null);
+  async function findDocuments(retry = false) {
+    if (locked || !client.findDocuments) return;
+    const pages = documentPages(project);
+    if (pages.length < 2) return;
+    const ids = pages.map((page) => page.id);
+    error = "";
+    foundDocuments = null;
+    findingDocuments = true;
+    busy = "Finding documents";
+    try {
+      const found = await client.findDocuments(pages.map(documentPageInput));
+      if (!pageDocuments(project, ids, found)) throw new Error("The pages changed while documents were being found. Try again.");
+      foundDocuments = { ids, found };
+      notice = `Found ${found.documents.length} document${found.documents.length === 1 ? "" : "s"} in ${pages.length} pages. Check the suggestion, then select a document to export it.`
+        + (found.pages_without_text ? ` ${found.pages_without_text} page${found.pages_without_text === 1 ? " has" : "s have"} no recognized text; recognize the pages first for a better result.` : "");
+    } catch (failure) {
+      const missing = plannedFromError(failure);
+      if (!missing || retry) { fail(failure); return; }
+      busy = "Waiting for OCR models";
+      awaitingModels = true;
+      const installed = await askForModels(missing, "Finding documents").finally(() => { awaitingModels = false; });
+      busy = "";
+      modelPlanRevision += 1;
+      if (installed) await findDocuments(true);
+      else notice = "Finding documents needs its model. The pages are unchanged.";
+    } finally { busy = ""; findingDocuments = false; }
+  }
+  function selectDocument(document: PageDocument) {
+    if (locked) return;
+    checkedPages = [...document.pageIds];
+    selectedPageId = document.pageIds[0];
+    selectedRegionId = null;
+    exportScope = "selected";
+    notice = `${document.pageIds.length} page${document.pageIds.length === 1 ? "" : "s"} selected. Export now covers this document.`;
   }
   async function assessPhoto() {
     const page = activePage;
@@ -3006,6 +3049,11 @@
               >
             </div>
           </div>
+          {#if capabilities.find_documents && client.findDocuments}
+            <DocumentFinder documents={documentList} selectedIds={checkedPages} pageCount={documentPages(project).length}
+              running={findingDocuments} disabled={locked} onfind={() => findDocuments()} onselect={selectDocument}
+              onclear={() => (foundDocuments = null)} />
+          {/if}
           <div class="rail-footer">
             <button
               class="icon-button"

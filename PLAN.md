@@ -13,6 +13,24 @@ security. Existing dated entries below describe historical work and constraints;
 they do not add approval or evidence requirements to normal retries.
 
 
+## Finding documents in a page stack — 23 December 2026
+
+The OCR workspace, the PDF split tool and `crispsorter pdf documents` /
+`pdf split --documents` can suggest where each document starts, using
+CrispEmbed's native PageCleave port. See the
+[guide](docs/ocr-workspace.md#find-documents-in-a-stack). The `doc-split`
+feature is compiled and run end to end by its own workflow against a pinned
+CrispEmbed commit. Open work:
+
+- Ship it: the release pin (CrispEmbed v0.17.21) predates the
+  `crispembed_doc_split_*` ABI. After a CrispEmbed release that has it, move the
+  pin, add `doc-split` to the release, nightly and CI feature lists, and drop the
+  separate commit pin in `.github/workflows/doc-split.yml`.
+- Mobile: `ocr-mobile` leaves it out. Its private model store accepts GGUF files
+  only, and this model is JSON.
+- Accuracy on real mixed scans is unmeasured here; the upstream figures come from
+  its own evaluation set.
+
 ## Resident text worker page journal — 20 December 2026
 
 The resident text worker now accepts `--stream-pages --page-journal DIR` in

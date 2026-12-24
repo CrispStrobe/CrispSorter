@@ -47,7 +47,7 @@ export async function fixtures(page: Page) {
             platform: 'linux', desktop: true, mobile: false, sidecars: true,
             dev_tools: false, aitoolkit: false, cloud_backup: false,
             local_llm: false, launch_local_servers: false,
-            ocr: true, ocr_tiers: ['crispembed'], pdf_render: true, pdf_zpdf: true,
+            ocr: true, ocr_tiers: ['crispembed'], pdf_render: true, doc_split: false, pdf_zpdf: true,
             asr: false, tts: false, tts_watermarked: false,
             translate_align: false, translate_nmt: false,
             drive_filen_native: false, drive_internxt_native: false, drive_subprocess: false,
@@ -64,7 +64,7 @@ export async function fixtures(page: Page) {
                 // having the CrispEmbed-only workbench engine.
                 ocr: fixturePlatform === 'android',
                 ocr_tiers: fixturePlatform === 'android' ? ['ocrs'] : [],
-                pdf_render: false, pdf_zpdf: false,
+                pdf_render: false, doc_split: false, pdf_zpdf: false,
                 flags: fixturePlatform === 'android' ? ['build:ocr'] : [],
             });
         }

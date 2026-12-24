@@ -435,6 +435,10 @@ ocr-reviewed-pdf = ["ocr-review-diagnostics"]
 # Requires the matching native photo API and Rust binding from the paired build.
 # Keep ordinary released-library builds independent of the additive ABI.
 ocr-photo-tools = ["crispembed"]
+# Find where each document starts in a page stack (CrispEmbed's PageCleave
+# port, `crispembed_doc_split_*`). Newer than the pinned CrispEmbed release, so
+# release builds leave it out until that pin moves; CI builds it separately.
+doc-split = ["crispembed"]
 # Text-only OOXML is portable; it does not enable desktop integrations or the
 # docx-rs image decoder feature. Keep the generic desktop export API separate.
 ocr-text-export = ["dep:docx-rs", "dep:unicode-bidi"]
