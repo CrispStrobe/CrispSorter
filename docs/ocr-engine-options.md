@@ -245,6 +245,34 @@ There is no automatic escalation. The environment must include
 `CRISPEMBED_QWEN35_OCR=1` and `CRISPEMBED_LECTOR_OCR=1`. Both quantized
 formats also require `CRISPEMBED_QWEN35_QUANT=1`.
 
+### Reproduce the Linux development pair
+
+[The six native checks](https://github.com/CrispStrobe/CrispEmbed/actions/runs/51888604333)
+passed on Ubuntu 26.04 x86-64. The binary requires glibc 2.43. The
+[development manifest](../scripts/lector-linux-candidate.json) records the
+exact archive, library, binding and evidence digests independently of the
+shipping lock. Download the [original Actions archive](https://github.com/CrispStrobe/CrispEmbed/actions/runs/51875690554/artifacts/17884049982)
+before expiry. A rebuild requires fresh qualification.
+
+Use a separate checkout with CrispEmbed at
+`fc3e467152e7d69ac827480e7731e3ecb1aa16dc` in the sibling directory.
+Run the following from the CrispSorter checkout with the original ZIP.
+The staging script refuses a different source revision, modified Rust
+bindings, a wrong digest or an existing output directory.
+
+```bash
+set -eu
+work=$(mktemp -d)
+python3 scripts/stage_lector_linux.py linux-x86_64.zip ../CrispEmbed "$work/lib"
+export CRISPEMBED_SYS_LIB_DIR="$work/lib"
+export LD_LIBRARY_PATH="$work/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+```
+
+In that disposable checkout, the test build changes only the two path
+dependency versions for `crispembed` and `crispembed-sys` in Cargo.lock to
+0.17.22. The [qualification workflow](https://github.com/CrispStrobe/CrispEmbed/blob/93fae1dc2e22a27187e5ace7c219f45ccefe4f9e/.github/workflows/lector-linux-apps.yml)
+records the exact preparation and compiler flags.
+
 Before updating the runtime lock, qualify the candidate bindings and CPU library
 together. Reproduce the page with `fixture()` in CrispEmbed's
 `tools/ci-heavy/lector_publish.py`, set `CRISPSORTER_LECTOR_PAGE` to that PNG
@@ -255,7 +283,7 @@ run each alias in a fresh process from the repository root.
 set -e
 for alias in lector-{2b-v1,4b-v2}-{f16,q8_0,q4_k}; do
   CRISPEMBED_OFFLINE=1 CRISPSORTER_LECTOR_ALIAS="$alias" \
-    cargo test --manifest-path src-tauri/Cargo.toml --features crispembed \
+    cargo test --locked -p crispsorter --lib --features crispembed,pdf-render,doc-split \
     lector_page_live -- --ignored --nocapture
 done
 ```

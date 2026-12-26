@@ -1,0 +1,32 @@
+{
+  "version": "0.17.22",
+  "source_commit": "fc3e467152e7d69ac827480e7731e3ecb1aa16dc",
+  "run": 51875690554,
+  "artifact": 17884049982,
+  "assets": {
+    "linux-x86_64.zip": {
+      "sha256": "5d5dcb46383b947b989d1b952c0820dabc0c70dc0fa7ccb28018a5f3f4da752d",
+      "bytes": 39733278
+    }
+  },
+  "qualification": {
+    "run": 51888604333,
+    "sorter_commit": "107bdec5f8d81b300fe8679459d5a5bbf808f548",
+    "artifact": 17891037197,
+    "sha256": "8fb12af33da72cc1265066c2a6f801a514c5f9ab3c6895a177935460d5fd0544"
+  },
+  "libraries": {
+    "libcrispembed.so": "28cc8fee150fc203a514bb91f265b5047c8094f8c2e5da8a598c0a1aa492e67b",
+    "libcrispembed.so.0": "28cc8fee150fc203a514bb91f265b5047c8094f8c2e5da8a598c0a1aa492e67b",
+    "libcrispembed.so.0.17.22": "28cc8fee150fc203a514bb91f265b5047c8094f8c2e5da8a598c0a1aa492e67b",
+    "libggml-base.so": "0fd68dc8054ce91999b5a9f6b7af160debb311b5af6994aa2163f7c401c343cd",
+    "libggml-base.so.1": "0fd68dc8054ce91999b5a9f6b7af160debb311b5af6994aa2163f7c401c343cd",
+    "libggml-base.so.1.0.0": "0fd68dc8054ce91999b5a9f6b7af160debb311b5af6994aa2163f7c401c343cd",
+    "libggml-cpu.so": "247f91200deb7b2d2e2df0083a5f87b9d754780422165cd7f1a4b9f47861fb00",
+    "libggml-cpu.so.1": "247f91200deb7b2d2e2df0083a5f87b9d754780422165cd7f1a4b9f47861fb00",
+    "libggml-cpu.so.1.0.0": "247f91200deb7b2d2e2df0083a5f87b9d754780422165cd7f1a4b9f47861fb00",
+    "libggml.so": "17f2655d6b44df6ee962ac106280813f8d5eb7eb70011e37b96e4020bce34188",
+    "libggml.so.1": "17f2655d6b44df6ee962ac106280813f8d5eb7eb70011e37b96e4020bce34188",
+    "libggml.so.1.0.0": "17f2655d6b44df6ee962ac106280813f8d5eb7eb70011e37b96e4020bce34188"
+  }
+}

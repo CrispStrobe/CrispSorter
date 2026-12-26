@@ -15,9 +15,9 @@ they do not add approval or evidence requirements to normal retries.
 
 ## Lector historical print OCR
 
-Six page presets are staged behind runtime metadata and experiment gates.
-After CrispEmbed #356, qualify the matching native and Rust pins on each
-packaged platform before changing the v0.17.21 lock. Run all six
+The Linux development pair passed all six native page tests. Keep the
+v0.17.21 shipping lock until matching release archives and bindings pass
+qualification on each packaged platform. Run all six
 [offline page checks](docs/ocr-engine-options.md#lector-page-presets-experimental-inactive-on-v01721).
 Keep automatic recognition unchanged.
 
