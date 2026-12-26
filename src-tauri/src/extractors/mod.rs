@@ -653,6 +653,7 @@ fn engine_id(name: &str) -> i32 {
         // the gates the engine refuses to initialise; neither is a default.
         "unlimited_ocr2" => 13,
         "minicpm_ocr" => 23,
+        key if ocr_policy::lector_alias(key).is_some() => 27,
         "unified" => 14,       // metadata-dispatched single GGUF
         "tesseract_fraktur" => 15, // DBNet + Tesseract LSTM with fraktur line geometry
         "ppocrv6" => 16,       // PP-OCRv6 det + rec (CJK line boxes)
@@ -1804,6 +1805,7 @@ mod ocr_pipeline_tests {
         assert_eq!(engine_id("unlimited_ocr"), 13);
         assert_eq!(engine_id("unlimited_ocr2"), 13);
         assert_eq!(engine_id("minicpm_ocr"), 23);
+        for &(alias, _, _) in crate::extractors::ocr_policy::LECTOR { assert_eq!(engine_id(alias), 27); }
         assert_eq!(engine_id("unified"), 14);
         assert_eq!(engine_id("tesseract_fraktur"), 15);
         assert_eq!(engine_id("ppocrv6"), 16);

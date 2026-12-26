@@ -58,7 +58,7 @@ export function workspaceRecognitionDefaults(
     inherited.stages = matching && !LEGACY.includes(savedEngine) ? [{ ...matching,
       // Only the selected profile can enable preparation from an inactive
       // global recipe; its hidden stage cleanup and postprocessors stay off.
-      cleanup: { enabled: profile.cleanup_enabled ?? true, denoise: profile.denoise ?? false },
+      cleanup: savedEngine.startsWith('lector-') ? { enabled: false, denoise: false } : { enabled: profile.cleanup_enabled ?? true, denoise: profile.denoise ?? false },
     }] : [];
   }
   const legacyEngine = saved && !savedActive ? LEGACY_TIERS[saved.ocrTier] : undefined;
@@ -104,7 +104,12 @@ export function workspaceRecognitionDefaults(
       : ['dbnet_trocr', 'tesseract', 'tesseract_fraktur', 'parseq', 'easyocr'].includes(engine) ? config.det_model ?? null : null;
     controls.rec_model = engine === 'dbnet_trocr' ? config.rec_model ?? null : null;
   }
-  const modelFields = LEGACY.includes(activeEngine) ? [] : isOcrVisionEngine(activeEngine)
+  const fixedPage = activeEngine.startsWith('lector-');
+  if (fixedPage && !stage) {
+    controls.cleanup_enabled = false;
+    controls.denoise = false;
+  }
+  const modelFields = fixedPage || LEGACY.includes(activeEngine) ? [] : isOcrVisionEngine(activeEngine)
     ? [{ key: 'det_model', label: 'Recognition model' }]
     : [{ key: 'det_model', label: 'Detection model' }, { key: 'rec_model', label: 'Recognition model' }];
   if (engine === 'auto' && !stage) modelFields.push({ key: 'vlm_ocr_model', label: 'Escalation model' });

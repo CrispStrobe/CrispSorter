@@ -52,6 +52,7 @@ describe('native OCR dispatch', () => {
 
     it.each(['auto', 'tesseract', 'system_tesseract', 'ocrs', 'paddle', 'dbnet_trocr', 'surya', 'got', 'glm', 'qwen2vl',
         'internvl2', 'parseq', 'deepseek_ocr2', 'pix2struct', 'granite_vision', 'lightonocr', 'qwen3vl',
+        'lector-2b-v1-f16', 'lector-2b-v1-q8_0', 'lector-2b-v1-q4_k', 'lector-4b-v2-f16', 'lector-4b-v2-q8_0', 'lector-4b-v2-q4_k',
         'unlimited_ocr', 'minicpm_ocr', 'unified', 'tesseract_fraktur', 'ppocrv6', 'easyocr', 'olmocr', 'lfm2_vl'])(
         'forwards selected engine %s through the same binary endpoint', async engine => {
             const session = await createOcrSession({ ocr: { engine, language: 'fra' } });

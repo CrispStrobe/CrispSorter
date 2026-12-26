@@ -977,6 +977,8 @@ pub async fn ocr_models_catalog() -> Result<Vec<EngineModels>, String> {
         use crate::extractors::ocr_policy::{EMBEDDED_ENGINES, LEGACY_ENGINES};
         let mut out = Vec::new();
         for engine in EMBEDDED_ENGINES.iter().chain(LEGACY_ENGINES.iter()) {
+            if crate::extractors::ocr_policy::lector_alias(engine).is_some()
+                && !crate::extractors::ocr_policy::lector_available(engine) { continue; }
             if ["unified", "unlimited_ocr2", "minicpm_ocr", "system_tesseract"].contains(engine) { continue; }
             let Ok((config, _)) = crate::extractors::ocr_policy::recognition_config(OcrPipelineConfig::default(), Some(*engine), None) else { continue };
             // Settings offers every PaddleOCR file: both scripts and tables.

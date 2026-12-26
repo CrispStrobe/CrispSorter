@@ -1,3 +1,7 @@
+## Unreleased
+
+- Added six explicit Lector 2B v1 and 4B v2 page OCR presets with registry and runtime checks. They remain unavailable on the shipped v0.17.21 runtime.
+
 ## v0.15.6 (2026-11-24)
 
 - Pin the CrispEmbed v0.17.21 native runtime and bindings for the PP-OCRv6 tiny stride and Vulkan fixes.

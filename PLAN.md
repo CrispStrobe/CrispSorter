@@ -13,6 +13,14 @@ security. Existing dated entries below describe historical work and constraints;
 they do not add approval or evidence requirements to normal retries.
 
 
+## Lector historical print OCR
+
+Six page presets are staged behind runtime metadata and experiment gates.
+After CrispEmbed #356, qualify the matching native and Rust pins on each
+packaged platform before changing the v0.17.21 lock. Run all six
+[offline page checks](docs/ocr-engine-options.md#lector-page-presets-experimental-inactive-on-v01721).
+Keep automatic recognition unchanged.
+
 ## Finding documents in a page stack — 23 December 2026
 
 The OCR workspace, the PDF split tool and `crispsorter pdf documents` /

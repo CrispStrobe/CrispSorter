@@ -231,3 +231,34 @@ stale document loads and tile publication after a newer refresh or close.
 Concurrent stage and thumbnail consumers share one preview load for the same
 session snapshot, so a cancelled caller cannot destroy another current
 consumer's preview document.
+
+## Lector page presets (experimental, inactive on v0.17.21)
+
+The six explicit choices combine `lector-2b-v1` or `lector-4b-v2` with
+`-f16`, `-q8_0` or `-q4_k`. Use a full page of historical Latin print.
+These tests do not establish accuracy on handwriting, incunabula or Fraktur.
+
+The picker, installer and execution path require a matching native registry
+entry with the exact Hugging Face revision, filename, SHA-256 and no companions.
+Stage 27 uses a fixed prompt, one GGUF in model A and no stage cleanup.
+There is no automatic escalation. The environment must include
+`CRISPEMBED_QWEN35_OCR=1` and `CRISPEMBED_LECTOR_OCR=1`. Both quantized
+formats also require `CRISPEMBED_QWEN35_QUANT=1`.
+
+Before updating the runtime lock, qualify the candidate bindings and CPU library
+together. Reproduce the page with `fixture()` in CrispEmbed's
+`tools/ci-heavy/lector_publish.py`, set `CRISPSORTER_LECTOR_PAGE` to that PNG
+and install each pinned GGUF via the model manager. With the gates above set,
+run each alias in a fresh process from the repository root.
+
+```bash
+set -e
+for alias in lector-{2b-v1,4b-v2}-{f16,q8_0,q4_k}; do
+  CRISPEMBED_OFFLINE=1 CRISPSORTER_LECTOR_ALIAS="$alias" \
+    cargo test --manifest-path src-tauri/Cargo.toml --features crispembed \
+    lector_page_live -- --ignored --nocapture
+done
+```
+
+Check that each invocation ran one live test. It verifies the page and weight
+digests and requires the complete text “In principio erat Verbum.”

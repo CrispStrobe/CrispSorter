@@ -3990,7 +3990,8 @@
                     checked={!!recognitionControls[option.key]}
                     onchange={(e) =>
                       setConfig(option.key, e.currentTarget.checked)}
-                    disabled={locked || !capabilities.crispembed}
+                    disabled={locked || !capabilities.crispembed ||
+                      (effectiveRecognition.engine.startsWith("lector-") && ["cleanup_enabled", "denoise"].includes(option.key))}
                   /></label
                 >{/each}
               <div class="field-grid two">

@@ -1,6 +1,12 @@
 /** Labels are presentation only; the native capability list decides availability. */
 const ENGINE_NAMES: Record<string, string> = {
   auto: 'Automatic pipeline',
+  'lector-2b-v1-f16': 'Lector 2B v1 F16 · Latin print',
+  'lector-2b-v1-q8_0': 'Lector 2B v1 Q8_0 · Latin print',
+  'lector-2b-v1-q4_k': 'Lector 2B v1 Q4_K · Latin print',
+  'lector-4b-v2-f16': 'Lector 4B v2 F16 · Latin print',
+  'lector-4b-v2-q8_0': 'Lector 4B v2 Q8_0 · Latin print',
+  'lector-4b-v2-q4_k': 'Lector 4B v2 Q4_K · Latin print',
   system_tesseract: 'System Tesseract · word evidence',
   ocrs: 'ocrs · Latin text',
   paddle: 'PaddleOCR v4 · Latin/CJK',
@@ -60,7 +66,8 @@ const LEGACY_ENGINES = ['auto', 'system_tesseract', 'ocrs', 'paddle'];
 const DET_REC_ENGINES = ['dbnet_trocr', 'surya', 'tesseract', 'parseq', 'tesseract_fraktur', 'ppocrv6', 'easyocr'];
 
 export function isOcrVisionEngine(engine: string): boolean {
-  return !LEGACY_ENGINES.includes(engine) && !DET_REC_ENGINES.includes(engine);
+  // Page presets are available only in the stage builder, never as flat escalation IDs.
+  return !engine.startsWith('lector-') && !LEGACY_ENGINES.includes(engine) && !DET_REC_ENGINES.includes(engine);
 }
 
 export function ocrStageOptions(capabilities: OcrEngineCapabilities, current?: string): OcrEngineOption[] {
@@ -89,6 +96,8 @@ export function engineRequirement(engine: string): string | null {
   if (engine === 'unified') return 'Choose a matching advanced stage with an explicit GGUF model. Its metadata selects the recognizer.';
   if (engine === 'surya') return 'Configure suitable detection and recognition models in a matching advanced stage.';
   if (engine === 'unlimited_ocr2') return 'Requires matching model files and CRISPEMBED_UNLIMITED_OCR2=1 in the native runtime.';
+  if (engine.startsWith('lector-')) return 'Lector page OCR uses a fixed prompt. Set CRISPEMBED_QWEN35_OCR=1 and CRISPEMBED_LECTOR_OCR=1.' +
+    (engine.endsWith('-f16') ? '' : ' Set CRISPEMBED_QWEN35_QUANT=1 for quantized weights.');
   if (engine === 'minicpm_ocr') return 'Requires matching model files, CRISPEMBED_MINICPM_OCR=1 and CRISPEMBED_QWEN35_OCR=1.';
   if (engine === 'got') return 'The model is labelled non-commercial. Its licence consent and model availability are checked before recognition.';
   if (engine === 'system_tesseract') return 'Uses the installed desktop executable and language packs. Model default means English; language detection is not automatic.';

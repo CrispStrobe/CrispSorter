@@ -71,7 +71,8 @@ pub fn safe_context(value: Value) -> Map<String, Value> {
         "engine" => value.as_str().is_some_and(|s| ["auto", "chain", "system_tesseract", "tesseract_js", "ocrs", "paddle",
             "dbnet_trocr", "surya", "got", "glm", "qwen2vl", "internvl2", "tesseract", "parseq", "deepseek_ocr2",
             "pix2struct", "granite_vision", "lightonocr", "qwen3vl", "unlimited_ocr", "unlimited_ocr2", "minicpm_ocr",
-            "unified", "tesseract_fraktur", "ppocrv6", "easyocr", "olmocr", "lfm2_vl"].contains(&s)),
+            "unified", "tesseract_fraktur", "ppocrv6", "easyocr", "olmocr", "lfm2_vl"].contains(&s)
+            || crate::extractors::ocr_policy::lector_alias(s).is_some()),
         "language" => value.as_str().is_some_and(language),
         "format" => value.as_str().is_some_and(|s| ["text", "txt", "markdown", "md", "html", "json", "csv", "pdf", "pdfa", "hocr", "alto", "docx", "xlsx"].contains(&s)),
         "surface" => value.as_str().is_some_and(|s| ["gui", "cli", "background", "worker", "native", "browser"].contains(&s)),
