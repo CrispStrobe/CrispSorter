@@ -13,6 +13,14 @@ security. Existing dated entries below describe historical work and constraints;
 they do not add approval or evidence requirements to normal retries.
 
 
+## Lector historical print OCR
+
+The Linux development pair passed all six native page tests. Keep the
+v0.17.21 shipping lock until matching release archives and bindings pass
+qualification on each packaged platform. Run all six
+[offline page checks](docs/ocr-engine-options.md#lector-page-presets-experimental-inactive-on-v01721).
+Keep automatic recognition unchanged.
+
 ## Finding documents in a page stack — 23 December 2026
 
 The OCR workspace, the PDF split tool and `crispsorter pdf documents` /

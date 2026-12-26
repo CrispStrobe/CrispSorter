@@ -238,6 +238,8 @@ fn offered_engines(native: bool, system: bool, ocrs: bool, paddle: bool) -> Vec<
     if native || system || ocrs || paddle { engines.push("auto"); }
     if native {
         engines.extend(WORKSPACE_ENGINES.iter().copied().filter(|engine| match *engine {
+            key if crate::extractors::ocr_policy::lector_alias(key).is_some() =>
+                crate::extractors::ocr_policy::lector_available(key),
             "unlimited_ocr2" => std::env::var("CRISPEMBED_UNLIMITED_OCR2").ok().as_deref() == Some("1"),
             "minicpm_ocr" => ["CRISPEMBED_MINICPM_OCR", "CRISPEMBED_QWEN35_OCR"].iter()
                 .all(|gate| std::env::var(gate).ok().as_deref() == Some("1")),
@@ -3511,6 +3513,9 @@ mod tests {
         let all = offered_engines(true, true, true, true);
         for engine in ["auto", "surya", "unified", "tesseract_fraktur", "olmocr", "lfm2_vl", "system_tesseract", "ocrs", "paddle"] {
             assert!(all.contains(&engine), "missing {engine}");
+        }
+        for &(alias, _, _) in crate::extractors::ocr_policy::LECTOR {
+            assert_eq!(all.contains(&alias), crate::extractors::ocr_policy::lector_available(alias));
         }
         assert_eq!(all.iter().filter(|engine| **engine == "auto").count(), 1);
     }

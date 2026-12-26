@@ -11,6 +11,16 @@ describe('native OCR engine choices', () => {
     expect(ocrEngineLabel('system_tesseract')).toContain('System Tesseract');
   });
 
+  it('offers only advertised Lector precisions and excludes them from escalation', () => {
+    const engines = ["lector-2b-v1-f16","lector-2b-v1-q8_0","lector-2b-v1-q4_k","lector-4b-v2-f16","lector-4b-v2-q8_0","lector-4b-v2-q4_k"];
+    const options = ocrStageOptions({ engines });
+    expect(options.map(o => o.value)).toEqual(engines);
+    expect(options.every(o => o.label.includes('Latin print'))).toBe(true);
+    expect(ocrVisionOptions({ engines })).toEqual([]);
+    expect(ocrEngineOptions({ engines: [] }, engines[0])[0].disabled).toBe(true);
+    expect(engineRequirement('lector-4b-v2-q4_k')).toContain('CRISPEMBED_QWEN35_QUANT=1');
+  });
+
   it('retains an unavailable saved choice without advertising it as usable', () => {
     expect(ocrEngineOptions({ engines: ['auto', 'tesseract'] }, 'system_tesseract')).toEqual([
       { value: 'auto', label: 'Automatic pipeline', disabled: false },

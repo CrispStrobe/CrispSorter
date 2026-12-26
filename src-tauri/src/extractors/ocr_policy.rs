@@ -3,11 +3,60 @@
 
 use super::{ExtractOptions, OcrPipelineConfig, OcrRecLang, OcrStageSpec, OcrTier};
 
+// Lector entries are stage 27 presets. Keep them out of the flat escalation ABI.
+pub(crate) const LECTOR: &[(&str, &str, &str)] = &[
+    ("lector-2b-v1-f16",
+     "https://huggingface.co/cstr/lector-2b-v1-GGUF/resolve/56f7ad470f46edc6b16382bdd7317a7f28df2129/lector-2b-v1-f16.gguf",
+     "5337ce713a6cf7184218077889fccd10156531a834ddf654b862039bf76fe01b"),
+    ("lector-2b-v1-q8_0",
+     "https://huggingface.co/cstr/lector-2b-v1-GGUF/resolve/56f7ad470f46edc6b16382bdd7317a7f28df2129/lector-2b-v1-q8_0.gguf",
+     "d59474030c091dc5a51bf97a460f75041a99640d2aeaaf038a9cdc44dc43b1e7"),
+    ("lector-2b-v1-q4_k",
+     "https://huggingface.co/cstr/lector-2b-v1-GGUF/resolve/56f7ad470f46edc6b16382bdd7317a7f28df2129/lector-2b-v1-q4_k.gguf",
+     "cf7659c1689d3b7ccdf76ad8287c1969d046b851100d749466ec023950ebc5c6"),
+    ("lector-4b-v2-f16",
+     "https://huggingface.co/cstr/lector-4b-v2-GGUF/resolve/581c2ec364a32b1a98cd2e459a415a77734e10cf/lector-4b-v2-f16.gguf",
+     "f4fc2cf89720bf84de70df693401323c33e14e668d9cfa6905caf47fdd47af19"),
+    ("lector-4b-v2-q8_0",
+     "https://huggingface.co/cstr/lector-4b-v2-GGUF/resolve/581c2ec364a32b1a98cd2e459a415a77734e10cf/lector-4b-v2-q8_0.gguf",
+     "5587d439786a56a5a9469e982324734a6def904e0822215acacee20ee2241b2f"),
+    ("lector-4b-v2-q4_k",
+     "https://huggingface.co/cstr/lector-4b-v2-GGUF/resolve/581c2ec364a32b1a98cd2e459a415a77734e10cf/lector-4b-v2-q4_k.gguf",
+     "a7aa551887eb30a2e764c48b8aaa91c405f7ab4a069aa28add68d0a92d851c69"),
+];
+
+pub(crate) fn lector_alias(engine: &str) -> Option<&'static str> {
+    LECTOR.iter().find(|row| row.0 == engine).map(|row| row.0)
+}
+
+/// The shipped 0.17.21 runtime lacks these pins. Environment flags alone
+/// must never advertise a model or allow an unsupported stage to execute.
+pub(crate) fn lector_available(engine: &str) -> bool {
+    let Some(&(_, url, hash)) = LECTOR.iter().find(|row| row.0 == engine) else { return false; };
+    let on = |key| std::env::var(key).ok().as_deref() == Some("1");
+    if !on("CRISPEMBED_QWEN35_OCR") || !on("CRISPEMBED_LECTOR_OCR")
+        || (!engine.ends_with("-f16") && !on("CRISPEMBED_QWEN35_QUANT")) {
+        return false;
+    }
+    #[cfg(feature = "crispembed")]
+    {
+        crispembed::CrispEmbed::model_download_info(engine).ok().flatten().is_some_and(|info| {
+            info.name == engine && info.license == "apache-2.0" && !info.requires_license_acceptance
+                && info.primary.filename == format!("{engine}.gguf")
+                && info.primary.url == url && info.primary.sha256.as_deref() == Some(hash)
+                && info.companions.is_empty()
+        })
+    }
+    #[cfg(not(feature = "crispembed"))]
+    { let _ = (url, hash); false }
+}
+
 pub const EMBEDDED_ENGINES: &[&str] = &[
     "dbnet_trocr", "surya", "got", "glm", "qwen2vl", "internvl2", "tesseract",
     "parseq", "deepseek_ocr2", "pix2struct", "granite_vision", "lightonocr", "qwen3vl",
     "unlimited_ocr", "unlimited_ocr2", "minicpm_ocr", "unified", "tesseract_fraktur",
     "ppocrv6", "easyocr", "olmocr", "lfm2_vl",
+    LECTOR[0].0, LECTOR[1].0, LECTOR[2].0, LECTOR[3].0, LECTOR[4].0, LECTOR[5].0,
 ];
 pub const LEGACY_ENGINES: &[&str] = &["system_tesseract", "ocrs", "paddle"];
 pub const VISION_ENGINES: &[&str] = &[
@@ -76,8 +125,13 @@ fn recognition_config_for_build(
             }
             stage.min_confidence = config.min_confidence;
             stage.min_chars = config.min_chars;
-            stage.cleanup.enabled = config.cleanup_enabled;
-            stage.cleanup.denoise = config.denoise;
+            if lector_alias(&engine).is_some() {
+                stage.cleanup.enabled = false;
+                stage.cleanup.denoise = false;
+            } else {
+                stage.cleanup.enabled = config.cleanup_enabled;
+                stage.cleanup.denoise = config.denoise;
+            }
             stage
         };
         // An explicit engine is a single recipe for this input, not a source
@@ -288,6 +342,9 @@ pub fn validate_runtime(config: &OcrPipelineConfig) -> Result<(), String> {
         return Err("The configured punctuation, truecasing and language-model postprocessing require an embedded OCR pipeline; select an embedded engine or disable these models.".into());
     }
     for stage in config.stages.iter().filter(|_| embedded) {
+        if lector_alias(&stage.engine).is_some() && !lector_available(&stage.engine) {
+            return Err(format!("{} requires a matching pinned native Lector runtime and the OCR gates.", stage.engine));
+        }
         if stage.engine == "unified" && stage.det_model.as_deref().is_none_or(|m| m.trim().is_empty()) {
             return Err("Unified OCR requires a custom GGUF model in the stage's detection/single-model field.".into());
         }
@@ -371,6 +428,13 @@ pub fn validate_config(config: &OcrPipelineConfig) -> Result<(), String> {
         if !EMBEDDED_ENGINES.contains(&stage.engine.as_str()) || !["auto", "screenshot", "scanned_doc", "photo"].contains(&stage.source_type.as_str()) {
             return Err("Unknown OCR stage engine or source type.".into());
         }
+        if let Some(alias) = lector_alias(&stage.engine) {
+            if stage.det_model.as_deref().is_some_and(|m| m != alias) || stage.rec_model.is_some()
+                || stage.cleanup.enabled || stage.cleanup.denoise || !stage.vlm_prompt.is_empty()
+                || stage.vlm_max_tokens > 4096 {
+                return Err("Lector requires its named GGUF, trained prompt, no line model or scan cleanup and at most 4096 tokens.".into());
+            }
+        }
         if stage.vlm_prompt.len() > 32_768 || stage.vlm_prompt.contains('\0')
             || !stage.min_confidence.is_finite() || !(0.0..=1.0).contains(&stage.min_confidence)
             || !stage.det_prob_threshold.is_finite() || !(0.0..=1.0).contains(&stage.det_prob_threshold)
@@ -399,6 +463,32 @@ pub fn validate_config(config: &OcrPipelineConfig) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lector_requires_a_matching_stage_and_never_uses_escalation() {
+        for &(alias, url, hash) in LECTOR {
+            assert!(url.ends_with(&format!("/{alias}.gguf")));
+            assert_eq!(hash.len(), 64);
+            assert!(!VISION_ENGINES.contains(&alias));
+            let (mut cfg, _) = recognition_config_for_build(
+                OcrPipelineConfig::default(), Some(alias), None, true).unwrap();
+            assert_eq!(cfg.stages[0].engine, alias);
+            assert_eq!(validate_runtime(&cfg).is_ok(), lector_available(alias));
+            assert!(!cfg.stages[0].cleanup.enabled);
+            cfg.stages[0].vlm_prompt = "changed".into();
+            assert!(validate_config(&cfg).is_err());
+            cfg.stages[0].vlm_prompt.clear();
+            cfg.stages[0].cleanup.enabled = true;
+            assert!(validate_config(&cfg).is_err());
+            cfg.stages[0].cleanup.enabled = false;
+            cfg.stages[0].vlm_max_tokens = 4097;
+            assert!(validate_config(&cfg).is_err());
+            cfg.stages[0].vlm_max_tokens = 3500;
+            assert!(validate_config(&cfg).is_ok());
+            cfg.stages[0].det_model = Some("unrelated".into());
+            assert!(validate_config(&cfg).is_err());
+        }
+    }
 
     #[test]
     fn explicit_engine_preserves_stage_recipe_models_and_custom_prompt() {

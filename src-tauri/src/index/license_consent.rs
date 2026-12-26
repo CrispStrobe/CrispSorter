@@ -284,6 +284,14 @@ pub fn license_for_registry_name(name: &str) -> ModelLicense {
         | "internvl2-1b"
         | "internvl2-2b"
         | "layout-heron"
+        // Apache-2.0 on both julioalonzom/lector-{2b-v1,4b-v2} cards
+        // and their cstr GGUF mirrors. Only the six reviewed variants.
+        | "lector-2b-v1-f16"
+        | "lector-2b-v1-q8_0"
+        | "lector-2b-v1-q4_k"
+        | "lector-4b-v2-f16"
+        | "lector-4b-v2-q8_0"
+        | "lector-4b-v2-q4_k"
         | "lightonocr"
         // OvisOCR2 and its pinned Qwen3.5 base chain are Apache-2.0; see
         // CrispEmbed's audited models/cards/ovisocr2-card.template.md.
@@ -616,6 +624,21 @@ mod tests {
         assert!(ensure("Test NC", key, lic).is_err());
         accept(key);
         assert!(ensure("Test NC", key, lic).is_ok());
+    }
+
+    #[test]
+    fn lector_reviews_are_exact() {
+        for profile in ["lector-2b-v1", "lector-4b-v2"] {
+            for quant in ["f16", "q8_0", "q4_k"] {
+                let name = format!("{profile}-{quant}");
+                assert_eq!(license_for_registry_name(&name), ModelLicense::Permissive);
+                assert!(ensure_registry_download_allowed(&name).is_ok());
+            }
+        }
+        for name in ["lector-2b-v1", "lector-2b-v1-q6_k", "lector-4b-v3-f16", "lector-4b-v2-q4_k-extra"] {
+            assert_eq!(license_for_registry_name(name), ModelLicense::Unknown);
+            assert!(ensure_registry_download_allowed(name).is_err());
+        }
     }
 
     #[test]

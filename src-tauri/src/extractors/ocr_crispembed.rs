@@ -1245,6 +1245,7 @@ fn vlm_engine_id(engine: &str) -> i32 {
 /// Default single-shot model registry name for a VLM engine string.
 #[cfg(any(feature = "crispembed", test))]
 fn vlm_default_model(engine: &str) -> &'static str {
+    if let Some(alias) = super::ocr_policy::lector_alias(engine) { return alias; }
     match engine {
         "glm" => "glm-ocr",
         "got" => "got-ocr2",
@@ -1361,6 +1362,10 @@ pub fn super_resolve_page_checked(path: &Path, cfg: &super::OcrPipelineConfig) -
 #[cfg(feature = "crispembed")]
 fn resolve_checked(name: &str) -> Result<String> {
     anyhow::ensure!(!name.contains('\0'), "OCR model path contains a null character");
+    if super::ocr_policy::lector_alias(name).is_some() {
+        anyhow::ensure!(super::ocr_policy::lector_available(name), "Lector runtime or gates unavailable");
+        anyhow::ensure!(!Path::new(name).exists(), "Local path shadows pinned Lector alias {name}");
+    }
     let resolved = if Path::new(name).is_file() {
         name.to_string()
     } else {
@@ -1871,7 +1876,7 @@ mod tests {
         for eid in [0, 1, 6, 7, 15, 16, 17] {
             assert!(super::needs_det_and_rec(eid), "engine {eid} needs det+rec");
         }
-        for eid in [2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 18, 19] {
+        for eid in [2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 18, 19, 27] {
             assert!(!super::needs_det_and_rec(eid), "engine {eid} is single-model");
         }
     }
@@ -1899,6 +1904,9 @@ mod tests {
     #[cfg(feature = "crispembed")]
     #[test]
     fn vlm_defaults_cover_the_new_document_models() {
+        for &(alias, _, _) in crate::extractors::ocr_policy::LECTOR {
+            assert_eq!(super::vlm_default_model(alias), alias);
+        }
         assert_eq!(super::vlm_default_model("olmocr"), "olmocr-2-7b");
         assert_eq!(super::vlm_default_model("lfm2_vl"), "lfm2-vl");
         // `unified` dispatches on metadata, so it must not inherit a default.
@@ -2121,6 +2129,27 @@ mod tests {
         let doc = ocr_via_pipeline(&img_path, &cfg, None)
             .expect("orchestrator pipeline should run end-to-end without crashing");
         println!("pipeline full_text len: {}", doc.full_text.len());
+    }
+
+    /// One process per alias so the six large models need not coexist in RAM.
+    #[cfg(feature = "crispembed")]
+    #[test]
+    #[ignore = "requires the pinned Lector fixture, installed GGUF and compatible native runtime"]
+    fn lector_page_live() {
+        use crate::extractors::ocr_policy::{recognition_config, LECTOR};
+        use sha2::{Digest, Sha256};
+        let alias = std::env::var("CRISPSORTER_LECTOR_ALIAS").unwrap();
+        let image = std::path::PathBuf::from(std::env::var_os("CRISPSORTER_LECTOR_PAGE").unwrap());
+        assert_eq!(format!("{:x}", Sha256::digest(std::fs::read(&image).unwrap())),
+            "4c0650cbbe11607f531412004af5315c19d4b908200b29326b0ea88d048c5a6d");
+        let &(_, _, hash) = LECTOR.iter().find(|row| row.0 == alias).unwrap();
+        let (cfg, _) = recognition_config(Default::default(), Some(&alias), None).unwrap();
+        let path = resolve_checked(&alias).expect("install the pinned model before offline qualification");
+        let mut digest = Sha256::new();
+        std::io::copy(&mut std::fs::File::open(path).unwrap(), &mut digest).unwrap();
+        assert_eq!(format!("{:x}", digest.finalize()), hash);
+        let doc = ocr_via_pipeline(&image, &cfg, None).expect("native stage 27 must decode the page");
+        assert_eq!(doc.full_text.trim(), "In principio erat Verbum.");
     }
 
     /// One consent-gated Qwen preset; separate from full preset qualification.

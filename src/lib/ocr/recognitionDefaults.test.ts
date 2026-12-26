@@ -9,6 +9,14 @@ const saved: OcrPolicy = {
 };
 
 describe('workspace recognition defaults', () => {
+  it('keeps the Lector alias fixed and clears inherited cleanup on new page stages', () => {
+    const result = workspaceRecognitionDefaults({ cleanup_enabled: true, denoise: true }, null,
+      { engine: 'lector-2b-v1-q4_k' }, { crispembed: true });
+    expect(result.controls).toMatchObject({ cleanup_enabled: false, denoise: false });
+    expect(result.modelFields.map(field => field.key)).not.toContain('det_model');
+    expect(result.modelFields.map(field => field.key)).not.toContain('rec_model');
+  });
+
   it('inherits saved models and selection while applying the chosen preparation profile', () => {
     const result = workspaceRecognitionDefaults({ enabled: true, cleanup_enabled: true }, saved, {}, { crispembed: true });
     expect(result).toMatchObject({ engine: 'qwen2vl', language: 'deu', cpuPixelBudget: true,

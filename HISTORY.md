@@ -1,3 +1,15 @@
+## Unreleased
+
+- Added six explicit Lector 2B v1 and 4B v2 page OCR presets with registry and runtime checks. They remain unavailable on the shipped v0.17.21 runtime.
+
+- [Linux verification](https://github.com/CrispStrobe/CrispEmbed/actions/runs/51888604333)
+  paired Rust and native [CrispEmbed source](https://github.com/CrispStrobe/CrispEmbed/commit/fc3e467152e7d69ac827480e7731e3ecb1aa16dc).
+  All six aliases returned “In principio erat Verbum.” offline. The initial
+  Ubuntu 24.04 runner lacked glibc 2.43. On 26.04, the first run surfaced the
+  missing license review. The verified pair now requires six exact Apache-2.0
+  names and matching registry metadata. Added an isolated development lock
+  and staging checks. Historical accuracy remains unmeasured.
+
 ## v0.15.6 (2026-11-24)
 
 - Pin the CrispEmbed v0.17.21 native runtime and bindings for the PP-OCRv6 tiny stride and Vulkan fixes.
