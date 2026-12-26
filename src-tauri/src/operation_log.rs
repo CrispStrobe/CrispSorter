@@ -71,8 +71,10 @@ pub fn safe_context(value: Value) -> Map<String, Value> {
         "engine" => value.as_str().is_some_and(|s| ["auto", "chain", "system_tesseract", "tesseract_js", "ocrs", "paddle",
             "dbnet_trocr", "surya", "got", "glm", "qwen2vl", "internvl2", "tesseract", "parseq", "deepseek_ocr2",
             "pix2struct", "granite_vision", "lightonocr", "qwen3vl", "unlimited_ocr", "unlimited_ocr2", "minicpm_ocr",
-            "unified", "tesseract_fraktur", "ppocrv6", "easyocr", "olmocr", "lfm2_vl"].contains(&s)
-            || crate::extractors::ocr_policy::lector_alias(s).is_some()),
+            "unified", "tesseract_fraktur", "ppocrv6", "easyocr", "olmocr", "lfm2_vl",
+            // Storage and SMB also compile this logger without the OCR module.
+            "lector-2b-v1-f16", "lector-2b-v1-q8_0", "lector-2b-v1-q4_k",
+            "lector-4b-v2-f16", "lector-4b-v2-q8_0", "lector-4b-v2-q4_k"].contains(&s)),
         "language" => value.as_str().is_some_and(language),
         "format" => value.as_str().is_some_and(|s| ["text", "txt", "markdown", "md", "html", "json", "csv", "pdf", "pdfa", "hocr", "alto", "docx", "xlsx"].contains(&s)),
         "surface" => value.as_str().is_some_and(|s| ["gui", "cli", "background", "worker", "native", "browser"].contains(&s)),
@@ -316,6 +318,21 @@ mod tests {
         let events=events.lock().unwrap();
         assert_eq!(events.iter().filter(|e|["completed","failed","cancelled"].contains(&e.phase.as_str())).count(),1);
         assert!(["completed","cancelled"].contains(&events.last().unwrap().phase.as_str()));
+    }
+
+    #[test]
+    fn context_allows_only_the_six_reviewed_lector_engine_ids() {
+        for profile in ["lector-2b-v1", "lector-4b-v2"] {
+            for quant in ["f16", "q8_0", "q4_k"] {
+                let name = format!("{profile}-{quant}");
+                let safe = safe_context(json!({"engine": name}));
+                assert_eq!(safe.get("engine").and_then(Value::as_str), Some(name.as_str()));
+            }
+        }
+        for name in ["lector-2b-v1", "lector-4b-v2-q6_k", "lector-4b-v2-f16/private",
+                     "lector-2b-v1-q4_k.gguf", "lector-2b-v1-q8_0\nsecret"] {
+            assert!(safe_context(json!({"engine": name})).is_empty());
+        }
     }
 
     #[test]
