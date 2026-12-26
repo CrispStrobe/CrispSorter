@@ -41,7 +41,8 @@ pub(crate) fn lector_available(engine: &str) -> bool {
     #[cfg(feature = "crispembed")]
     {
         crispembed::CrispEmbed::model_download_info(engine).ok().flatten().is_some_and(|info| {
-            info.name == engine && info.primary.filename == format!("{engine}.gguf")
+            info.name == engine && info.license == "apache-2.0" && !info.requires_license_acceptance
+                && info.primary.filename == format!("{engine}.gguf")
                 && info.primary.url == url && info.primary.sha256.as_deref() == Some(hash)
                 && info.companions.is_empty()
         })
