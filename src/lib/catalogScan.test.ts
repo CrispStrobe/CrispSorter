@@ -29,6 +29,7 @@ describe('scanForCatalog', () => {
             root: '/vol',
             hashAlgo: null,
             maxSizeBytes: null,
+            followSymlinks: false,
         });
     });
 

@@ -20,9 +20,10 @@
     import { listen } from '@tauri-apps/api/event';
     import { open as openDialog } from '@tauri-apps/plugin-dialog';
     import { openPath, openUrl } from '@tauri-apps/plugin-opener';
-    import { readDir, readFile, readTextFile, stat, type DirEntry } from '@tauri-apps/plugin-fs';
+    import { readDir, readFile, readTextFile, stat } from '@tauri-apps/plugin-fs';
     import { load as storeLoad } from '@tauri-apps/plugin-store';
     import { getSetting, saveSetting } from '$lib/store';
+    import { listFolderFiles, loadFollowSymlinks, saveFollowSymlinks } from '$lib/index/folderWalk';
     import { caps } from '../capabilities';
     import { onMount } from 'svelte';
     import { i18n } from '$lib/i18n.svelte';
@@ -822,6 +823,8 @@
     // path (audio_extract_text Tauri command); documents + images
     // continue through the existing JS-side extractors.
     const supported = new Set<string>(MULTIMODAL_EXTENSIONS);
+    // Follow symbolic links / junctions when scanning folders (off by default).
+    let followSymlinks = $state(false);
 
     // ── Stats ──────────────────────────────────────────────────────────────────
 
@@ -840,6 +843,7 @@
 
     onMount(() => {
         let cleanup = () => {};
+        loadFollowSymlinks().then(value => { followSymlinks = value; });
         (async () => {
             // Which cloud drives have a native client in this build. Probed once;
             // a failure leaves the conservative all-false default in place.
@@ -1201,21 +1205,12 @@
         const operation = beginOperation('index.folder_scan');
         let unreadable = 0;
         try {
-            const paths: string[] = [];
-            async function collect(dir: string) {
-                let items: DirEntry[];
-                try { items = await readDir(dir); } catch { unreadable++; return; }
-                for (const item of items) {
-                    const itemPath = `${dir}/${item.name}`;
-                    if (item.isDirectory) {
-                        await collect(itemPath);
-                    } else {
-                        const ext = item.name?.split('.').pop()?.toLowerCase() ?? '';
-                        if (supported.has(ext)) paths.push(itemPath);
-                    }
-                }
+            const walk = await listFolderFiles(invoke, readDir, folderPath, supported, followSymlinks);
+            const paths = walk.files;
+            unreadable = walk.unreadable;
+            if (walk.skippedLinks > 0) {
+                logInfo(`${walk.skippedLinks} Verknüpfung(en) in ${folderPath} nicht verfolgt`);
             }
-            await collect(folderPath);
             operation.stage('progress', { count: paths.length, warnings: unreadable });
             await addPaths(paths);
 
@@ -3850,6 +3845,12 @@
                     <RefreshCw size={14} class={scanningFolder ? 'spin' : ''} /> Alle neu scannen
                 </button>
             {/if}
+            <label class="tb-toggle-small"
+                   title="Symbolischen Links und Verzeichnis-Junctions beim Ordner-Scan folgen. Aus: Links werden übersprungen (keine Schleifen, keine Duplikate, nichts außerhalb des Ordners).">
+                <input type="checkbox" bind:checked={followSymlinks}
+                       onchange={() => saveFollowSymlinks(followSymlinks)} />
+                Links folgen
+            </label>
             <span style="flex:1;"></span>
             <button class="tb-btn" onclick={importCafFile} disabled={cafBusy}>
                 {#if cafBusy}<Loader2 size={13} class="spin" />{:else}<Database size={13} />{/if}
