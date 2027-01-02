@@ -13,6 +13,64 @@ security. Existing dated entries below describe historical work and constraints;
 they do not add approval or evidence requirements to normal retries.
 
 
+## State of work and open tasks — 2 January 2027
+
+The desktop line (`integration/desktop-next`, #117, #120) and the pull requests
+#115, #116, #118, #119 and #122 to #128 were brought into `main` together. They had
+waited since mid-December on a branch of their own. What they contain is in
+[HISTORY](HISTORY.md).
+
+### Measured
+
+- **GPU runtime proof on an RTX A1000 (4 GB), with the CI-built Windows exe.**
+  The same OCR text came out of every run: Vulkan auto 126 s, CUDA pack 159 s,
+  forced CPU 208 s, and CPU fallback 275 s when the Vulkan loader cannot load.
+  The CUDA pack installs, verifies and removes cleanly. On this small PDF CUDA
+  was slower than Vulkan despite 99 % GPU use; larger documents are not
+  measured yet.
+- **OCR engines on the A1000 (Vulkan, CrispEmbed v0.17.21).**
+  Classic engines: Tesseract 3.75 s/page; PP-OCRv6 tiny 2.25 s and small 6.81 s
+  (both fail skewed and photographed pages until CrispEmbed #296).
+  Vision-language models: LightOnOCR 12.7 s, Qwen3-VL-2B 29.9 s (best error
+  rate), SmolDocling 20.3 s, InternVL2-1B 4.8 s, PaddleOCR-VL 1.6 7.8 s.
+  LightOnOCR, Qwen3-VL-2B and GLM-OCR crashed or ran out of memory on v0.17.21;
+  CrispEmbed #298 and #301 fix that. The CUDA rows and the reruns with those
+  fixes are still open.
+- **Second OCR backend (oar-ocr).** It needs ONNX Runtime rc.15. CrispSorter's
+  own ort code breaks in 3 places (session construction, provider imports);
+  the fastembed fork has 115 errors from one mechanical cause; ort-sys rc.11's
+  build script panics on rustc 1.100. Orientation models do not help tilted
+  pages; deskewing before layout analysis does.
+
+### Open
+
+1. Make one Windows test build from CI with everything in it.
+2. After the next CrispEmbed release:
+   - bump the pin;
+   - pass consent to `accept_model_license(tag)`;
+   - use `DeskewConsensus::RectifyRuled` for the photo recipe;
+   - switch the quick OCR preset to PP-OCRv6 small;
+   - pin the CUDA pack;
+   - use the Linux Vulkan asset.
+3. Choose the vision-language preset model (LightOnOCR or Qwen3-VL-2B) after
+   the CUDA rows and the #298/#301 reruns. Check its licence before shipping.
+4. ONNX Runtime rc.15 upgrade, then oar-ocr for PP-OCR and layout on DirectML.
+5. Upgrade lancedb to ≥ 0.31.0 and drop the #122 workaround.
+6. The `concurrent_pipeline_instances_do_not_duplicate_or_drop_generations`
+   ingest test failed once on Windows CI; watch it for flakiness.
+7. Local builds: the `crispsorter` crate does not compile on a 16 GB laptop
+   with desktop apps open. Build the Windows exe with
+   `.github/workflows/windows-gpu-test-build.yml` and use the laptop only for
+   short GPU checks.
+8. Run the first Windows nightly after 2 January 2027 on a real machine. Nightlies
+   before it were built with plain `cargo build --release`, which embeds no
+   frontend, so their window stayed blank. They now go through the Tauri CLI and
+   carry the same Vulkan runtime as the release.
+9. Three script tests no longer match the workflows they read, and no CI job runs
+   them: `scripts/test_paddle_live_dispatch.py`, `scripts/test_qwen_live_dispatch.py`
+   and `scripts/test_signed_mobile_ocr_draft.py`. Update them and add them to
+   `release-scripts.yml`.
+
 ## Lector historical print OCR
 
 The Linux development pair passed all six native page tests. Keep the
@@ -1335,6 +1393,31 @@ thousands for.
   plain text).  Recursive attachment extraction feeds back into the
   main dispatch (a PDF attached to an email gets the full PDF
   extractor treatment).
+
+- [ ] **P25.11 — Outlook .pst mail stores.**  Evaluated 2026-12-15, not
+  implemented. The reader exists: `outlook-pst` 1.2.0 (Microsoft,
+  MIT, MS-PST open specification, no `unsafe`, dependencies
+  byteorder / thiserror / tracing only, Unicode and ANSI stores).
+  Constraints found:
+  - `outlook_pst::open_store(path)` also opens the file for writing
+    when it can. Use `UnicodePstFile::read_from` /
+    `AnsiPstFile::read_from` with a read-only reader (the private
+    container snapshot or the bytes already read), never `open_store`.
+  - Attachments are reachable only through the concrete
+    `UnicodeMessage` / `AnsiMessage` types, so the walk is written
+    once per format. Attachment data is loaded into memory whole;
+    check `PR_ATTACH_SIZE` against the member budget before reading.
+  - A store is one file of often several GB with thousands of
+    messages. It needs its own message-count, byte and time budget
+    (the shared container budget assumes archives and single mails),
+    and a member identity that survives folder renames (folder path
+    plus `PR_SEARCH_KEY` / node id) for the container locator.
+  - The crate is read-only, so tests cannot generate a fixture. The
+    small permissively licensed PSTs that exist are real mailboxes
+    (pst-extractor, MIT: 14 MB Enron and test-account stores); the
+    crate itself ships only an empty store. A small synthetic fixture
+    created once with Outlook and committed with the tests is the
+    missing piece.
 
 ### P26 — Enterprise DMS parity (planned)
 

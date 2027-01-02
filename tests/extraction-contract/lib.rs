@@ -1,4 +1,4 @@
-//! Compile the application's ZIP, mail, presentation, HTML and text extractors without model or UI dependencies.
+//! Compile the application's ZIP, mail (.eml and .msg), presentation, HTML and text extractors without model or UI dependencies.
 #![allow(dead_code)]
 
 #[derive(Debug, Default, Clone)]
@@ -22,8 +22,12 @@ pub struct ExtractedDocument {
 
 #[path = "../../src-tauri/src/extractors/eml.rs"]
 pub mod eml;
+#[path = "../../src-tauri/src/extractors/msg.rs"]
+pub mod msg;
 #[path = "../../src-tauri/src/extractors/html.rs"]
 pub mod html;
+#[path = "../../src-tauri/src/extractors/text_encoding.rs"]
+pub mod text_encoding;
 #[path = "../../src-tauri/src/extractors/text.rs"]
 pub mod text;
 #[path = "../../src-tauri/src/extractors/archive.rs"]

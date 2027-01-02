@@ -25,6 +25,7 @@ use super::embedder::Embedder;
 use super::fts_index::{FtsIndex, TantivyInput};
 use super::local_index::LocalIndex;
 use super::ner::NerHandle;
+use super::source_read::{SourceIdentity, SourceVerifyMode};
 use super::schema::DocumentChunk;
 
 /// Commits between fragment compactions in the batch writer.
@@ -45,6 +46,9 @@ pub struct IngestConfig {
     pub text_only: bool,
     /// Maximum concurrent source reads while holding the writer lease.
     pub source_verify_jobs: u8,
+    /// How sources read with a recorded identity are proven unchanged under
+    /// the writer lease (see `source_read`).
+    pub source_verify: SourceVerifyMode,
 }
 
 impl Default for IngestConfig {
@@ -55,6 +59,7 @@ impl Default for IngestConfig {
             batch_size: 32,
             text_only: false,
             source_verify_jobs: 1,
+            source_verify: SourceVerifyMode::default(),
         }
     }
 }
@@ -343,13 +348,32 @@ pub(crate) async fn acquire_index_guard(path: &std::path::Path) -> Result<IndexW
     Ok(IndexWriteGuard { _local: Some(local), _lease: Some(lease) })
 }
 
-fn apply_fts_write(fts: &FtsIndex, pending: &PendingFtsWrite) -> Result<()> {
-    let writer = fts.writer().context("opening full-text writer for repair")?;
-    commit_fts_write(fts, pending, writer)
+/// A full-text writer that one lease holder reuses across its commits. It is
+/// only ever filled while the in-process write lock and the cross-process
+/// lease are held, and it is emptied (dropped or drained) before they are
+/// released, so the Tantivy directory lock never outlives the lease. A writer
+/// is returned to the slot only after a successful commit: any failure drops
+/// it, discarding operations that were not committed, so the next write or
+/// replay opens a fresh writer exactly as before writers were reused.
+type FtsWriterSlot = Option<tantivy::IndexWriter>;
+
+fn slot_writer(fts: &FtsIndex, slot: &mut FtsWriterSlot) -> Result<tantivy::IndexWriter> {
+    match slot.take() {
+        Some(writer) => Ok(writer),
+        None => fts.ingest_writer(),
+    }
 }
 
-async fn apply_ingest_fts_write(fts: &FtsIndex, pending: &PendingFtsWrite) -> Result<()> {
-    let first = apply_fts_write(fts, pending);
+fn apply_fts_write(fts: &FtsIndex, pending: &PendingFtsWrite) -> Result<()> {
+    apply_fts_write_in(fts, pending, &mut None)
+}
+
+fn apply_fts_write_in(fts: &FtsIndex, pending: &PendingFtsWrite, slot: &mut FtsWriterSlot) -> Result<()> {
+    commit_fts_write(fts, pending, slot)
+}
+
+async fn apply_ingest_fts_write(fts: &FtsIndex, pending: &PendingFtsWrite, slot: &mut FtsWriterSlot) -> Result<()> {
+    let first = apply_fts_write_in(fts, pending, slot);
     #[cfg(windows)]
     if first.as_ref().is_err_and(|error| {
         use tantivy::directory::error::OpenWriteError;
@@ -365,7 +389,7 @@ async fn apply_ingest_fts_write(fts: &FtsIndex, pending: &PendingFtsWrite) -> Re
         let mut result = first;
         for delay_ms in [40, 100, 250] {
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-            result = replay_fts_write(fts, pending);
+            result = replay_fts_write(fts, pending, slot);
             if result.is_ok() {
                 break;
             }
@@ -375,8 +399,8 @@ async fn apply_ingest_fts_write(fts: &FtsIndex, pending: &PendingFtsWrite) -> Re
     first
 }
 
-fn replay_fts_write(fts: &FtsIndex, pending: &PendingFtsWrite) -> Result<()> {
-    let writer = fts.writer().context("opening full-text writer for recovery")?;
+fn replay_fts_write(fts: &FtsIndex, pending: &PendingFtsWrite, slot: &mut FtsWriterSlot) -> Result<()> {
+    let writer = slot_writer(fts, slot).context("opening full-text writer for recovery")?;
     // A failed meta.json publication can leave managed deletion files at an
     // opstamp that replay will reuse. Under the exclusive writer lock, Tantivy
     // scopes cleanup through managed/live segment tracking and protects reader
@@ -389,15 +413,20 @@ fn replay_fts_write(fts: &FtsIndex, pending: &PendingFtsWrite) -> Result<()> {
     // committed postings intact rather than attempting a partially clean replay.
     anyhow::ensure!(cleanup.failed_to_delete_files.is_empty(),
         "Full-text recovery cleanup is incomplete; repair intent retained");
-    commit_fts_write(fts, pending, writer)
+    *slot = Some(writer);
+    commit_fts_write(fts, pending, slot)
 }
 
-fn commit_fts_write(fts: &FtsIndex, pending: &PendingFtsWrite, mut writer: tantivy::IndexWriter) -> Result<()> {
+/// Commit one intent with the slot's writer (which the caller filled). The
+/// writer goes back into the slot only after its commit succeeded.
+fn commit_fts_write(fts: &FtsIndex, pending: &PendingFtsWrite, slot: &mut FtsWriterSlot) -> Result<()> {
+    let mut writer = slot_writer(fts, slot).context("opening full-text writer")?;
     for doc_id in &pending.replace_ids {
         fts.delete_document(&mut writer, doc_id)?;
     }
     for input in &pending.inputs { input.write_to(fts, &mut writer)?; }
     writer.commit().context("committing full-text repair")?;
+    *slot = Some(writer);
     super::result_cache::invalidate();
     Ok(())
 }
@@ -405,6 +434,12 @@ fn commit_fts_write(fts: &FtsIndex, pending: &PendingFtsWrite, mut writer: tanti
 /// The caller holds the index's local and cross-process write leases while
 /// proving vector generations and replaying their retained full-text intents.
 pub(crate) async fn repair_fts_writes(fts: &FtsIndex, vector: &LocalIndex) -> Result<()> {
+    repair_fts_writes_in(fts, vector, &mut None).await
+}
+
+/// [`repair_fts_writes`] with the lease holder's own full-text writer, which
+/// must be reused: a second writer on the same directory cannot be opened.
+async fn repair_fts_writes_in(fts: &FtsIndex, vector: &LocalIndex, slot: &mut FtsWriterSlot) -> Result<()> {
     for pending in pending_fts_writes(vector.ingest_journal_path())? {
         let committed = if pending.delete_only && !pending.absent_occurrences.is_empty() {
             vector.occurrences_absent(&pending.absent_occurrences).await?
@@ -418,7 +453,7 @@ pub(crate) async fn repair_fts_writes(fts: &FtsIndex, vector: &LocalIndex) -> Re
         if committed {
             anyhow::ensure!(vector.occurrences_absent(&pending.absent_occurrences).await?,
                 "Incomplete source occurrence replacement; full-text repair retained");
-            replay_fts_write(fts, &pending)?;
+            replay_fts_write(fts, &pending, slot)?;
         }
         // A noncommitted intent never changes the last good full-text entry.
         finish_fts_intent(vector.ingest_journal_path(), &pending.generation)?;
@@ -637,10 +672,34 @@ struct WriterJob {
     reply: tokio::sync::oneshot::Sender<Result<IngestStats>>,
 }
 
+/// What the writer must prove about one local source before committing text
+/// extracted from it: the file still holds the fingerprinted bytes.
+///
+/// A receipt with a recorded [`SourceIdentity`] (from
+/// [`super::source_read::read_source`]) is accepted under the lease when the
+/// file reports the same identity, unless the pipeline is configured with
+/// [`SourceVerifyMode::Full`]. Without an identity, or when it differs or
+/// cannot be read, the source is re-hashed. See `source_read` for the exact
+/// guarantee.
 #[derive(Clone)]
-struct SourceReceipt {
+pub struct SourceReceipt {
     path: std::path::PathBuf,
     expected_sha256: String,
+    identity: Option<SourceIdentity>,
+}
+
+impl SourceReceipt {
+    /// A fingerprint computed elsewhere; always re-hashed under the lease.
+    pub fn hashed(path: std::path::PathBuf, expected_sha256: String) -> Self {
+        Self { path, expected_sha256, identity: None }
+    }
+
+    pub fn path(&self) -> &std::path::Path { &self.path }
+
+    /// The fingerprint and identity recorded by a single read.
+    pub fn from_read(path: std::path::PathBuf, read: &super::source_read::SourceRead) -> Self {
+        Self { path, expected_sha256: read.sha256.clone(), identity: read.identity.clone() }
+    }
 }
 
 pub(crate) fn hash_local_source(path: &std::path::Path) -> std::io::Result<String> {
@@ -657,7 +716,29 @@ pub(crate) fn hash_local_source(path: &std::path::Path) -> std::io::Result<Strin
     Ok(hex::encode(digest.finalize()))
 }
 
-async fn verify_source_receipts(receipts: Vec<SourceReceipt>, jobs: usize) -> Result<()> {
+/// Concurrent metadata-only identity checks under the lease.
+const IDENTITY_CHECK_JOBS: usize = 16;
+
+/// Returns how many sources were accepted by identity and how many re-hashed.
+async fn verify_source_receipts(receipts: Vec<SourceReceipt>, jobs: usize, mode: SourceVerifyMode) -> Result<(usize, usize)> {
+    let total = receipts.len();
+    let receipts = if mode == SourceVerifyMode::Identity {
+        // Metadata only; any doubt (no identity, a difference, an error)
+        // sends the source on to the full re-hash below.
+        let checks = stream::iter(receipts).map(|receipt| tokio::task::spawn_blocking(move || {
+            let unchanged = receipt.identity.as_ref().is_some_and(|recorded|
+                super::source_read::current_identity(&receipt.path).is_ok_and(|current| current == *recorded));
+            (!unchanged).then_some(receipt)
+        })).buffered(IDENTITY_CHECK_JOBS).collect::<Vec<_>>().await;
+        let mut changed = Vec::new();
+        for check in checks {
+            if let Some(receipt) = check.context("Source verification task failed")? { changed.push(receipt); }
+        }
+        changed
+    } else {
+        receipts
+    };
+    let rehashed = receipts.len();
     let mut checks = stream::iter(receipts).map(|receipt| {
         tokio::task::spawn_blocking(move || -> Result<()> {
             let actual = hash_local_source(&receipt.path)
@@ -675,7 +756,114 @@ async fn verify_source_receipts(receipts: Vec<SourceReceipt>, jobs: usize) -> Re
             result = check;
         }
     }
-    result
+    result.map(|()| (total - rehashed, rehashed))
+}
+
+/// How long one lease session keeps taking jobs that are already queued
+/// before it releases the lease to searches and other writers.
+const WRITER_SESSION_BUDGET: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// State the writer task keeps between jobs.
+struct WriterTask {
+    fts: Arc<FtsIndex>,
+    vector: Arc<LocalIndex>,
+    source_verify_jobs: usize,
+    source_verify: SourceVerifyMode,
+    commits_since_compaction: usize,
+}
+
+impl WriterTask {
+    /// One job under the lease. `fts_writer` is the session's full-text
+    /// writer; it only ever holds a writer with nothing uncommitted.
+    async fn write(&mut self, job: &mut WriterJob, fts_writer: &mut FtsWriterSlot) -> Result<IngestStats> {
+        let write_start = Instant::now();
+        let log = crate::operation_log::enabled("debug").then(|| {
+            crate::operation_log::OperationLog::start(
+                "index.write_batch",
+                serde_json::json!({"files": job.verified_sources.len(), "rows": job.all_chunks.len()}),
+            )
+        });
+        repair_fts_writes_in(&self.fts, &self.vector, fts_writer).await
+            .context("repairing a previous full-text write")?;
+        if let Some(log) = &log { log.step("repaired_prior_write", serde_json::Value::Null); }
+        // A slow embedding job can outlive a newer extraction of
+        // the same source. Verify after taking the writer lease,
+        // before creating an intent or replacing any good rows.
+        let (unchanged, rehashed) = verify_source_receipts(
+            std::mem::take(&mut job.verified_sources), self.source_verify_jobs, self.source_verify).await?;
+        if let Some(log) = &log {
+            log.step("verified_source_hashes", serde_json::json!({"readers": self.source_verify_jobs,
+                "identity_unchanged": unchanged, "rehashed": rehashed}));
+        }
+        let mut doc_ids = Vec::new();
+        if job.tantivy_inputs.is_empty() {
+            self.vector.upsert_metadata_rows(&job.all_chunks).await?;
+        } else {
+            let generation = uuid::Uuid::new_v4().to_string();
+            let provisional_ids = job.tantivy_inputs.iter().map(|input| input.doc_id.clone()).collect::<Vec<_>>();
+            let plan = self.vector.prepare_occurrence_write(&mut job.all_chunks, &mut job.tantivy_inputs, &generation).await?;
+            if let Some(log) = &log { log.step("resolved_source_ids", serde_json::Value::Null); }
+            for (provisional, expected) in &job.expected_occurrences {
+                let resolved = provisional_ids.iter().position(|id| id == provisional).and_then(|index| plan.doc_ids.get(index));
+                anyhow::ensure!(resolved == Some(expected),
+                    "The selected source identity changed while extraction was running; reload the source before promoting it");
+            }
+            doc_ids = plan.doc_ids.clone();
+            job.tantivy_inputs.extend(plan.preserved_inputs.clone());
+            let pending = PendingFtsWrite {
+                generation,
+                doc_ids: job.tantivy_inputs.iter().map(|i| i.doc_id.clone()).collect(),
+                replace_ids: plan.replace_ids.clone(),
+                inputs: std::mem::take(&mut job.tantivy_inputs),
+                receipt_rows: plan.receipt_rows.clone(), delete_only: false,
+                absent_occurrences: plan.absent_occurrences.clone(),
+            };
+            record_fts_intent(self.vector.ingest_journal_path(), &pending)
+                .context("persisting index write intent")?;
+            if let Some(log) = &log { log.step("saved_write_intent", serde_json::Value::Null); }
+            self.vector.commit_occurrence_plan(&job.all_chunks, plan).await?;
+            if let Some(log) = &log { log.step("committed_lance", serde_json::Value::Null); }
+            // Failure from this point leaves a durable repair. A
+            // retry or reopening the pipeline completes the exact
+            // full-text update; completed vector rows are not lost.
+            apply_ingest_fts_write(&self.fts, &pending, fts_writer).await
+                .context("Vector rows saved; full-text repair is pending")?;
+            if let Some(log) = &log { log.step("committed_tantivy", serde_json::Value::Null); }
+            finish_fts_intent(self.vector.ingest_journal_path(), &pending.generation)?;
+            self.commits_since_compaction += 1;
+            if self.commits_since_compaction >= COMPACT_EVERY_COMMITS {
+                // Still under the lease, with no pending intent.
+                // A failure only postpones compaction.
+                match self.vector.compact_fragments().await {
+                    Ok(()) => self.commits_since_compaction = 0,
+                    Err(error) => eprintln!("[index] compaction postponed: {error:#}"),
+                }
+                if let Some(log) = &log { log.step("compacted_fragments", serde_json::Value::Null); }
+            }
+        }
+
+        let write_time_ms = write_start.elapsed().as_millis() as u64;
+        if let Some(log) = &log { log.succeed(serde_json::Value::Null); }
+        Ok(IngestStats {
+            chunk_count: job.total_chunk_count,
+            embed_time_ms: job.embed_time_ms,
+            write_time_ms,
+            doc_ids,
+        })
+    }
+}
+
+/// Let background merges finish, then release the Tantivy directory lock.
+/// Called before the lease is released, so merged segments are published
+/// under the lease and the next lease holder can open its own writer.
+async fn finish_fts_session(slot: &mut FtsWriterSlot) {
+    let Some(writer) = slot.take() else { return };
+    match tokio::task::spawn_blocking(move || writer.wait_merging_threads()).await {
+        Ok(Ok(())) => {}
+        // Committed data is unaffected; an unfinished merge is retried later.
+        Ok(Err(error)) => eprintln!("[index] full-text merge did not finish: {error}"),
+        Err(error) => eprintln!("[index] full-text merge task failed: {error}"),
+    }
 }
 
 // ── Pipeline ─────────────────────────────────────────────────────────────────
@@ -711,13 +899,17 @@ impl IngestPipeline {
         let (writer_tx, mut writer_rx) = tokio::sync::mpsc::channel::<WriterJob>(256);
         let pending = Arc::new(AtomicUsize::new(0));
 
-        // Clone Arcs for the writer task. The task owns these for its
-        // lifetime; the pipeline fields hold separate Arcs for query paths.
-        let fts_w = fts.clone();
-        let vector_w = vector.clone();
+        // The writer task owns its own Arcs for its lifetime; the pipeline
+        // fields hold separate Arcs for query paths.
         let pending_w = pending.clone();
         let write_lock = write_lock_for(vector.ingest_journal_path());
-        let source_verify_jobs = usize::from(config.source_verify_jobs.clamp(1, 4));
+        let mut task = WriterTask {
+            fts: fts.clone(),
+            vector: vector.clone(),
+            source_verify_jobs: usize::from(config.source_verify_jobs.clamp(1, 4)),
+            source_verify: config.source_verify,
+            commits_since_compaction: 0,
+        };
         tokio::spawn(async move {
             // Recover a crash between the vector and full-text commits before
             // accepting another generation. Failure keeps the durable intent;
@@ -725,95 +917,51 @@ impl IngestPipeline {
             {
                 let _guard = write_lock.lock().await;
                 let recovery = async {
-                    let _lease = acquire_process_write_guard(vector_w.ingest_journal_path()).await?;
-                    repair_fts_writes(&fts_w, &vector_w).await
+                    let _lease = acquire_process_write_guard(task.vector.ingest_journal_path()).await?;
+                    repair_fts_writes(&task.fts, &task.vector).await
                 }.await;
                 if let Err(error) = recovery {
                     eprintln!("[index] pending full-text repair: {error:#}");
                 }
             }
-            let mut commits_since_compaction = 0usize;
             while let Some(mut job) = writer_rx.recv().await {
-                let result: Result<IngestStats> = (async {
-                    let _guard = write_lock.lock().await;
-                    let _lease = acquire_process_write_guard(vector_w.ingest_journal_path()).await?;
-                    let write_start = Instant::now();
-                    let log = crate::operation_log::enabled("debug").then(|| {
-                        crate::operation_log::OperationLog::start(
-                            "index.write_batch",
-                            serde_json::json!({"files": job.verified_sources.len(), "rows": job.all_chunks.len()}),
-                        )
-                    });
-                    repair_fts_writes(&fts_w, &vector_w).await
-                        .context("repairing a previous full-text write")?;
-                    if let Some(log) = &log { log.step("repaired_prior_write", serde_json::Value::Null); }
-                    // A slow embedding job can outlive a newer extraction of
-                    // the same source. Verify after taking the writer lease,
-                    // before creating an intent or replacing any good rows.
-                    verify_source_receipts(job.verified_sources, source_verify_jobs).await?;
-                    if let Some(log) = &log { log.step("verified_source_hashes", serde_json::json!({"readers": source_verify_jobs})); }
-                    let mut doc_ids = Vec::new();
-                    if job.tantivy_inputs.is_empty() {
-                        vector_w.upsert_metadata_rows(&job.all_chunks).await?;
+                // A lease session: jobs that are already queued when one
+                // finishes reuse the lease and one full-text writer, so their
+                // segments merge in the background instead of being abandoned.
+                let mut guard = Some(write_lock.lock().await);
+                let mut lease = Some(acquire_process_write_guard(task.vector.ingest_journal_path()).await);
+                let session_start = Instant::now();
+                let mut fts_writer: FtsWriterSlot = None;
+                loop {
+                    let leased = matches!(lease, Some(Ok(_)));
+                    let result = match &lease {
+                        Some(Ok(_)) => task.write(&mut job, &mut fts_writer).await,
+                        Some(Err(error)) => Err(anyhow::anyhow!("{error:#}")),
+                        None => unreachable!("the lease is held until the session ends"),
+                    };
+                    let next = if leased && session_start.elapsed() < WRITER_SESSION_BUDGET {
+                        writer_rx.try_recv().ok()
                     } else {
-                        let generation = uuid::Uuid::new_v4().to_string();
-                        let provisional_ids = job.tantivy_inputs.iter().map(|input| input.doc_id.clone()).collect::<Vec<_>>();
-                        let plan = vector_w.prepare_occurrence_write(&mut job.all_chunks, &mut job.tantivy_inputs, &generation).await?;
-                        if let Some(log) = &log { log.step("resolved_source_ids", serde_json::Value::Null); }
-                        for (provisional, expected) in &job.expected_occurrences {
-                            let resolved = provisional_ids.iter().position(|id| id == provisional).and_then(|index| plan.doc_ids.get(index));
-                            anyhow::ensure!(resolved == Some(expected),
-                                "The selected source identity changed while extraction was running; reload the source before promoting it");
-                        }
-                        doc_ids = plan.doc_ids.clone();
-                        job.tantivy_inputs.extend(plan.preserved_inputs.clone());
-                        let pending = PendingFtsWrite {
-                            generation,
-                            doc_ids: job.tantivy_inputs.iter().map(|i| i.doc_id.clone()).collect(),
-                            replace_ids: plan.replace_ids.clone(),
-                            inputs: job.tantivy_inputs,
-                            receipt_rows: plan.receipt_rows.clone(), delete_only: false,
-                            absent_occurrences: plan.absent_occurrences.clone(),
-                        };
-                        record_fts_intent(vector_w.ingest_journal_path(), &pending)
-                            .context("persisting index write intent")?;
-                        if let Some(log) = &log { log.step("saved_write_intent", serde_json::Value::Null); }
-                        vector_w.commit_occurrence_plan(&job.all_chunks, plan).await?;
-                        if let Some(log) = &log { log.step("committed_lance", serde_json::Value::Null); }
-                        // Failure from this point leaves a durable repair. A
-                        // retry or reopening the pipeline completes the exact
-                        // full-text update; completed vector rows are not lost.
-                        apply_ingest_fts_write(&fts_w, &pending).await
-                            .context("Vector rows saved; full-text repair is pending")?;
-                        if let Some(log) = &log { log.step("committed_tantivy", serde_json::Value::Null); }
-                        finish_fts_intent(vector_w.ingest_journal_path(), &pending.generation)?;
-                        commits_since_compaction += 1;
-                        if commits_since_compaction >= COMPACT_EVERY_COMMITS {
-                            // Still under the lease, with no pending intent.
-                            // A failure only postpones compaction.
-                            match vector_w.compact_fragments().await {
-                                Ok(()) => commits_since_compaction = 0,
-                                Err(error) => eprintln!("[index] compaction postponed: {error:#}"),
-                            }
-                            if let Some(log) = &log { log.step("compacted_fragments", serde_json::Value::Null); }
-                        }
+                        None
+                    };
+                    if next.is_none() {
+                        // Like a single write, the session releases the
+                        // full-text writer, lease and lock before its last
+                        // reply, so a caller that continues after it never
+                        // finds the index locked.
+                        finish_fts_session(&mut fts_writer).await;
+                        drop(lease.take());
+                        drop(guard.take());
                     }
-
-                    let write_time_ms = write_start.elapsed().as_millis() as u64;
-                    if let Some(log) = &log { log.succeed(serde_json::Value::Null); }
-                    Ok(IngestStats {
-                        chunk_count: job.total_chunk_count,
-                        embed_time_ms: job.embed_time_ms,
-                        write_time_ms,
-                        doc_ids,
-                    })
-                })
-                .await;
-
-                // Decrement AFTER the write completes (or errors) so
-                // `pending` counts both queued and in-flight jobs.
-                pending_w.fetch_sub(1, Ordering::Relaxed);
-                let _ = job.reply.send(result);
+                    // Decrement AFTER the write completes (or errors) so
+                    // `pending` counts both queued and in-flight jobs.
+                    pending_w.fetch_sub(1, Ordering::Relaxed);
+                    let _ = job.reply.send(result);
+                    match next {
+                        Some(next) => job = next,
+                        None => break,
+                    }
+                }
             }
         });
 
@@ -883,14 +1031,28 @@ impl IngestPipeline {
     /// File extraction opt-in: `source_hash` must be the SHA-256 of the source
     /// bytes. Remote/import identities never trigger a local filesystem read.
     pub async fn ingest_verified_document(&self, raw: RawDocument, source_path: std::path::PathBuf) -> Result<IngestStats> {
-        let receipt = SourceReceipt { path: source_path, expected_sha256: raw.source_hash.clone() };
+        let receipt = SourceReceipt::hashed(source_path, raw.source_hash.clone());
+        self.ingest_documents_with_receipts(vec![raw], vec![receipt]).await
+    }
+
+    /// [`Self::ingest_verified_document`] with the receipt of a single read
+    /// (`SourceReceipt::from_read`), whose identity can spare the re-hash.
+    pub async fn ingest_read_document(&self, raw: RawDocument, receipt: SourceReceipt) -> Result<IngestStats> {
+        anyhow::ensure!(receipt.expected_sha256 == raw.source_hash, "Source receipt does not match the document fingerprint");
         self.ingest_documents_with_receipts(vec![raw], vec![receipt]).await
     }
 
     /// A selected-source promotion must still resolve to that exact stored
     /// occurrence when it reaches the writer, after all extraction work.
     pub async fn ingest_verified_document_for_occurrence(&self, raw: RawDocument, source_path: std::path::PathBuf, expected_doc_id: String) -> Result<IngestStats> {
-        let receipt = SourceReceipt { path: source_path, expected_sha256: raw.source_hash.clone() };
+        let receipt = SourceReceipt::hashed(source_path, raw.source_hash.clone());
+        self.ingest_read_document_for_occurrence(raw, receipt, expected_doc_id).await
+    }
+
+    /// [`Self::ingest_verified_document_for_occurrence`] with the receipt of a
+    /// single read (`SourceReceipt::from_read`).
+    pub async fn ingest_read_document_for_occurrence(&self, raw: RawDocument, receipt: SourceReceipt, expected_doc_id: String) -> Result<IngestStats> {
+        anyhow::ensure!(receipt.expected_sha256 == raw.source_hash, "Source receipt does not match the document fingerprint");
         let expected = (doc_id_for(&raw), expected_doc_id);
         self.ingest_documents_with_context(vec![raw], vec![receipt], vec![expected]).await
     }
@@ -898,7 +1060,16 @@ impl IngestPipeline {
     /// Explicit file-byte receipts for callers whose document identities are
     /// derived from extracted text. A receipt is never inferred from a URI.
     pub async fn ingest_documents_batch_verified(&self, raws: Vec<RawDocument>, sources: Vec<(std::path::PathBuf, String)>) -> Result<IngestStats> {
-        let receipts = sources.into_iter().map(|(path, expected_sha256)| SourceReceipt { path, expected_sha256 }).collect();
+        let receipts = sources.into_iter().map(|(path, expected_sha256)| SourceReceipt::hashed(path, expected_sha256)).collect();
+        self.ingest_documents_with_receipts(raws, receipts).await
+    }
+
+    /// [`Self::ingest_documents_batch_verified`] with receipts of single
+    /// reads, one per document in the same order.
+    pub async fn ingest_documents_batch_read(&self, raws: Vec<RawDocument>, receipts: Vec<SourceReceipt>) -> Result<IngestStats> {
+        anyhow::ensure!(raws.len() == receipts.len()
+            && raws.iter().zip(&receipts).all(|(raw, receipt)| raw.source_hash == receipt.expected_sha256),
+            "Source receipts do not match the document fingerprints");
         self.ingest_documents_with_receipts(raws, receipts).await
     }
 
@@ -2700,6 +2871,99 @@ mod tests {
         }
         assert!(fts.search("unverified", &Default::default(), 10).unwrap().is_empty());
         assert!(pending_fts_writes(local.ingest_journal_path()).unwrap().is_empty());
+    }
+
+    fn read_receipt(path: &std::path::Path) -> (RawDocument, SourceReceipt) {
+        let read = super::super::source_read::read_source(path, super::super::source_read::SHARED_READ_BYTES).unwrap();
+        let mut raw = sample_raw();
+        raw.location_uri = path.to_string_lossy().into_owned();
+        raw.source_hash = read.sha256.clone();
+        raw.full_text = String::from_utf8(read.bytes.clone().unwrap()).unwrap();
+        (raw, SourceReceipt::from_read(path.to_path_buf(), &read))
+    }
+
+    #[tokio::test]
+    async fn single_read_receipts_commit_and_reject_changed_sources() {
+        let (directory, fts, local, pipeline) = test_indexes_with_config(IngestConfig {
+            text_only: true, source_verify_jobs: 2, ..Default::default()
+        }).await;
+        let mut prepared = Vec::new();
+        for name in ["alpha", "bravo", "charlie"] {
+            let path = directory.path().join(format!("{name}.txt"));
+            std::fs::write(&path, format!("Passage about {name}")).unwrap();
+            prepared.push(read_receipt(&path));
+        }
+        #[cfg(any(windows, unix))]
+        assert!(prepared.iter().all(|(_, receipt)| receipt.identity.is_some()));
+        let (raws, receipts): (Vec<_>, Vec<_>) = prepared.iter().cloned().unzip();
+        pipeline.ingest_documents_batch_read(raws.clone(), receipts.clone()).await.unwrap();
+        assert_eq!(fts.search("bravo", &Default::default(), 10).unwrap().len(), 1);
+
+        // A receipt must belong to its document.
+        assert!(pipeline.ingest_documents_batch_read(raws.clone(), receipts[..2].to_vec()).await.is_err());
+
+        // Rewritten after the read, same length, later timestamp: the identity
+        // differs, the writer re-hashes, and nothing is replaced.
+        let path = receipts[1].path().to_path_buf();
+        std::fs::write(&path, "Passage about xxxxxx").unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        drop(file);
+        let replacements = raws.iter().map(|raw| RawDocument { full_text: "Stale replacement".into(), ..raw.clone() }).collect();
+        assert!(pipeline.ingest_documents_batch_read(replacements, receipts.clone()).await.is_err());
+        assert!(fts.search("stale", &Default::default(), 10).unwrap().is_empty());
+        assert_eq!(local.fetch_full_text(&doc_id_for(&raws[1])).await.unwrap(), raws[1].full_text);
+        assert!(pending_fts_writes(local.ingest_journal_path()).unwrap().is_empty());
+
+        // A deleted source cannot be proven unchanged either.
+        let (raw, receipt) = read_receipt(&directory.path().join("alpha.txt"));
+        std::fs::remove_file(receipt.path()).unwrap();
+        assert!(pipeline.ingest_read_document(raw, receipt).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn full_source_verification_rehashes_despite_an_unchanged_identity() {
+        // A receipt whose identity matches but whose fingerprint does not
+        // isolates the two modes: identity accepts it, full re-hashes it.
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("note.txt");
+        std::fs::write(&path, "Identity check passage").unwrap();
+        let (raw, receipt) = read_receipt(&path);
+        let mismatched = SourceReceipt { expected_sha256: "0".repeat(64), ..receipt.clone() };
+        #[cfg(any(windows, unix))]
+        assert_eq!(verify_source_receipts(vec![mismatched.clone()], 1, SourceVerifyMode::Identity).await.unwrap(), (1, 0));
+        assert!(verify_source_receipts(vec![mismatched], 1, SourceVerifyMode::Full).await.is_err());
+        assert_eq!(verify_source_receipts(vec![receipt.clone()], 1, SourceVerifyMode::Full).await.unwrap(), (0, 1));
+        // Receipts without an identity are always re-hashed.
+        let hashed = SourceReceipt::hashed(path.clone(), raw.source_hash.clone());
+        assert_eq!(verify_source_receipts(vec![hashed], 1, SourceVerifyMode::Identity).await.unwrap(), (0, 1));
+
+        let (_dir, fts, _local, pipeline) = test_indexes_with_config(IngestConfig {
+            text_only: true, source_verify: SourceVerifyMode::Full, ..Default::default()
+        }).await;
+        pipeline.ingest_read_document(raw, receipt).await.unwrap();
+        assert_eq!(fts.search("passage", &Default::default(), 10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn consecutive_writer_sessions_reuse_and_release_the_full_text_writer() {
+        let (directory, fts, local, pipeline) = test_indexes().await;
+        let pipeline = Arc::new(pipeline);
+        // Queue several jobs at once so one lease session commits them with
+        // one writer, then prove the directory lock was released afterwards.
+        let mut jobs = Vec::new();
+        for index in 0..6 {
+            let path = directory.path().join(format!("doc{index}.txt"));
+            std::fs::write(&path, format!("Session passage number{index}")).unwrap();
+            let (raw, receipt) = read_receipt(&path);
+            let pipeline = pipeline.clone();
+            jobs.push(tokio::spawn(async move { pipeline.ingest_read_document(raw, receipt).await }));
+        }
+        for job in jobs { job.await.unwrap().unwrap(); }
+        assert_eq!(fts.search("session", &Default::default(), 10).unwrap().len(), 6);
+        let _guard = local.read_guard(&fts).await.unwrap();
+        // The writer task holds no Tantivy writer once its lease is released.
+        drop(fts.writer().unwrap());
     }
 
     #[tokio::test]

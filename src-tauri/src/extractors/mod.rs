@@ -93,6 +93,7 @@ pub mod feed;
 pub mod html;
 pub(crate) mod image_input;
 pub mod layout;
+pub mod legacy_doc_js;
 pub mod math_ocr;
 pub mod ocr;
 pub mod ocr_crispembed;
@@ -110,7 +111,14 @@ pub mod page_source;
 pub mod pdf;
 pub mod pptx;
 pub mod text;
+pub mod text_encoding;
 pub mod text_lid;
+// Publishing and mail formats: InDesign, PostScript, Outlook.
+pub mod eps;
+pub mod idml;
+pub mod indd;
+pub mod msg;
+pub mod xmp;
 
 /// One file's extracted text + structural breadcrumbs.
 #[derive(Debug, Clone, Default)]
@@ -211,6 +219,7 @@ pub fn office_native_ext(ext: &str) -> bool {
     let lower = ext.to_ascii_lowercase();
     matches!(lower.as_str(), "dotx" | "dotm")
         || (anydoc_conv::is_available() && anydoc_conv::ANYDOC_ONLY_EXTS.contains(&lower.as_str()))
+        || legacy_doc_js::handles_ext(&lower)
 }
 
 pub fn supported(ext: &str) -> bool {
@@ -219,6 +228,9 @@ pub fn supported(ext: &str) -> bool {
     // behind them was actually compiled in — otherwise a scan would queue
     // files that every extractor then refuses.
     if anydoc_conv::is_available() && anydoc_conv::ANYDOC_ONLY_EXTS.contains(&lower.as_str()) {
+        return true;
+    }
+    if legacy_doc_js::handles_ext(&lower) {
         return true;
     }
     matches!(
@@ -247,8 +259,46 @@ pub fn supported(ext: &str) -> bool {
             | "rb" | "php" | "lua" | "r"
             | "sh" | "bash" | "zsh" | "fish"
             | "sql" | "graphql"
-    )
+            // Subtitles (plain text with timestamps)
+            | "srt" | "vtt"
+    ) || publishing_ext(&lower)
 }
+
+/// Publishing and mail formats with native readers: Outlook messages,
+/// InDesign packages and binaries (metadata + preview), PostScript.
+pub const PUBLISHING_EXTS: &[&str] = &["msg", "idml", "indd", "indt", "eps", "epsf", "epsi", "ps"];
+
+pub fn publishing_ext(ext: &str) -> bool {
+    PUBLISHING_EXTS.contains(&ext.to_ascii_lowercase().as_str())
+}
+
+/// OCR an embedded preview image (InDesign thumbnail, EPS TIFF preview)
+/// through the regular image path, so it honours the same engine, image
+/// level and master switch as a standalone image. Small previews are
+/// upscaled first; recognisers are trained on text far larger than a
+/// 300-pixel thumbnail renders it.
+fn ocr_preview_image(bytes: &[u8], _ext: &'static str, opts: &ExtractOptions) -> Result<String> {
+    const MAX_PREVIEW_PIXELS: u64 = 40_000_000;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
+        .context("Identify embedded preview image")?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(20_000);
+    limits.max_image_height = Some(20_000);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().context("Decode embedded preview image")?;
+    anyhow::ensure!(u64::from(image.width()) * u64::from(image.height()) <= MAX_PREVIEW_PIXELS, "Embedded preview exceeds the pixel limit");
+    let long_side = image.width().max(image.height()).max(1);
+    let image = if long_side < 1600 {
+        let scale = (1600 / long_side).clamp(1, 4);
+        image.resize(image.width() * scale, image.height() * scale, image::imageops::FilterType::CatmullRom)
+    } else { image };
+    let file = tempfile::Builder::new().prefix("crisp-preview-").suffix(".png").tempfile()?;
+    image.save_with_format(file.path(), image::ImageFormat::Png).context("Write embedded preview for OCR")?;
+    let document = extract_text_from_path_with_opts(file.path(), opts.clone())?;
+    Ok(document.full_text)
+}
+
 
 /// Compatibility OCR tier selection, superseded by an explicit engine.
 ///
@@ -842,9 +892,12 @@ impl Default for ExtractOptions {
 /// P30.2 — Extract text + heading structure from a `.docx` file via
 /// `crisp-docx-core`.  Infers heading levels from bold/font-size
 /// formatting when explicit heading styles are absent.
-fn extract_docx(path: &Path, ext: &str) -> Result<ExtractedDocument> {
-    let pkg = crisp_docx_core::open(path)
-        .with_context(|| format!("opening DOCX: {}", path.display()))?;
+fn extract_docx(path: &Path, ext: &str, bytes: Option<&[u8]>) -> Result<ExtractedDocument> {
+    let pkg = match bytes {
+        Some(bytes) => crisp_docx_core::Package::from_bytes(bytes),
+        None => crisp_docx_core::open(path),
+    }
+    .with_context(|| format!("opening DOCX: {}", path.display()))?;
 
     let paragraphs = crisp_docx_core::extract_paragraph_texts(&pkg)
         .with_context(|| format!("extracting paragraphs: {}", path.display()))?;
@@ -1235,6 +1288,12 @@ pub fn extract_container_from_path(path: &Path, opts: ExtractOptions) -> Result<
         |member| extract_text_from_path_with_opts(member, opts.clone()))
 }
 
+/// [`extract_container_from_path`] over the container's bytes, already read.
+fn extract_container_from_bytes(path: &Path, bytes: &[u8], opts: ExtractOptions) -> Result<ExtractedDocument> {
+    container::extract_bytes(path, bytes, |ext| supported(ext) || OCR_IMAGE_EXTS.contains(&ext),
+        |member| extract_text_from_path_with_opts(member, opts.clone()))
+}
+
 /// Variant that takes the OCR opt-in. Calling sites in bg_ingest +
 /// CLI thread the user's catalog-level setting through here.
 pub fn extract_text_from_path_with_opts(
@@ -1253,7 +1312,11 @@ pub(crate) fn extract_text_from_path_streaming_pages(
     extract_text_with_source(path, opts, None, true)
 }
 
-pub(crate) fn extract_pdf_from_bytes(
+/// Extract from bytes the caller already read from `path` (for example while
+/// fingerprinting it). Formats listed by [`extracts_from_source_bytes`] parse
+/// these bytes; every other format reads `path` as usual, so the result is
+/// the same as [`extract_text_from_path_with_opts`] for unchanged files.
+pub(crate) fn extract_from_source_bytes(
     path: &Path,
     opts: ExtractOptions,
     bytes: &[u8],
@@ -1261,14 +1324,45 @@ pub(crate) fn extract_pdf_from_bytes(
     extract_text_with_source(path, opts, Some(bytes), false)
 }
 
+/// Whether extracting `path` with `opts` would use bytes passed to
+/// [`extract_from_source_bytes`]. Callers use this to decide between reading
+/// a file into memory once and streaming its fingerprint.
+pub(crate) fn extracts_from_source_bytes(path: &Path, opts: &ExtractOptions) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    let ext = ext.as_str();
+    // `Prefer` hands PDF, DOCX, CSV, PPTX and EPUB to the converter, which
+    // reads the path.
+    let preferred = opts.anydoc == AnydocMode::Prefer && anydoc_conv::is_available();
+    match ext {
+        "pdf" => !preferred && !(opts.try_ocr && opts.ocr_pdf_min_chars == usize::MAX),
+        "docx" | "dotx" | "dotm" | "csv" | "pptx" | "epub" => !preferred,
+        "html" | "htm" => true,
+        // Archives and mail: the private snapshot is written from the bytes.
+        e if container::kind_for_extension(e).is_some() => true,
+        _ => uses_plain_text_arm(ext),
+    }
+}
+
+/// The formats the dispatcher's final plain-text arm reads.
+fn uses_plain_text_arm(ext: &str) -> bool {
+    supported(ext)
+        && !matches!(ext, "pdf" | "html" | "htm" | "docx" | "dotx" | "dotm" | "epub" | "pptx")
+        && container::kind_for_extension(ext).is_none()
+        && !publishing_ext(ext)
+        && !legacy_doc_js::handles_ext(ext)
+        && !anydoc_conv::ANYDOC_ONLY_EXTS.contains(&ext)
+        && !OCR_IMAGE_EXTS.contains(&ext)
+        && !audio::AUDIO_EXTS.contains(&ext)
+}
+
 fn extract_text_with_source(
     path: &Path,
     opts: ExtractOptions,
-    pdf_bytes: Option<&[u8]>,
+    source_bytes: Option<&[u8]>,
     stream_pages: bool,
 ) -> Result<ExtractedDocument> {
     let log = OperationLog::start("extract.file", json!({"engine":opts.ocr_pipeline.engine,"forced":opts.try_ocr && opts.ocr_pdf_min_chars==usize::MAX}));
-    let result = extract_text_from_path_with_opts_inner(path, opts, &log, pdf_bytes, stream_pages);
+    let result = extract_text_from_path_with_opts_inner(path, opts, &log, source_bytes, stream_pages);
     match &result {
         Ok(document) => log.succeed(json!({"characters":document.full_text.chars().count(),"items":document.members.len()})),
         Err(_) => log.fail("extraction_failed"),
@@ -1282,18 +1376,19 @@ fn stream_pdf_ocr(
     path: &Path,
     opts: &ExtractOptions,
     log: &OperationLog,
-    native_pages: Option<&[String]>,
+    // Each page's native text, and whether OCR replaces it.
+    native_pages: Option<(&[String], &[bool])>,
 ) -> Result<Vec<String>> {
     let mut parts = Vec::new();
-    let mut expected = native_pages.map(|pages| pages.len());
+    let mut expected = native_pages.map(|(pages, _)| pages.len());
     page_source::stream_pages(path, "pdf", |page| {
         let total = page.total.context("PDF stream did not report page count")?;
         if expected.is_none() { expected = Some(total); }
         anyhow::ensure!(expected == Some(total) && page.index == parts.len() && page.index < total,
             "PDF text and rendered page counts or order disagree; no partial OCR result was accepted");
-        if let Some(text) = native_pages.and_then(|pages| pages.get(page.index)) {
-            if !pdf::page_needs_ocr(text, opts.ocr_pdf_min_chars) {
-                parts.push(text.clone());
+        if let Some((texts, needs_ocr)) = native_pages {
+            if !needs_ocr[page.index] {
+                parts.push(texts[page.index].clone());
                 return Ok(());
             }
         }
@@ -1311,7 +1406,10 @@ fn extract_text_from_path_with_opts_inner(
     path: &Path,
     mut opts: ExtractOptions,
     log: &OperationLog,
-    pdf_bytes: Option<&[u8]>,
+    // The file's bytes, when the caller already read them. The PDF, DOCX,
+    // HTML, EPUB, PPTX, container and plain-text arms use them; the others
+    // (and the anydoc fallbacks) read `path`.
+    source_bytes: Option<&[u8]>,
     stream_pages: bool,
 ) -> Result<ExtractedDocument> {
     let ext = path
@@ -1359,25 +1457,37 @@ fn extract_text_from_path_with_opts_inner(
                 Ok(ExtractedDocument { full_text:pages.join(page_source::PAGE_SEPARATOR), ext:ext.clone(),
                     source_url:pdf::extract_source_url(path), ..Default::default() })
             } else {
-            let (mut doc, page_text) = match pdf_bytes {
+            let (mut doc, page_text) = match source_bytes {
                 Some(bytes) => pdf::extract_bytes_with_pages(bytes),
                 None => pdf::extract_with_pages(path),
             }?;
             doc.ext = ext.clone();
-            for (index,text) in page_text.iter().enumerate() {
+            // With OCR on, pdf-inspector's page classification decides which
+            // pages to recognise; the character threshold is the fallback.
+            let plan = if opts.try_ocr {
+                let read;
+                let bytes = match source_bytes {
+                    Some(bytes) => Some(bytes),
+                    None => { read = std::fs::read(path).ok(); read.as_deref() }
+                };
+                pdf::ocr_page_plan(bytes, &page_text, opts.ocr_pdf_min_chars)
+            } else {
+                pdf::OcrPagePlan { needs_ocr: vec![false; page_text.len()], basis: "disabled", reasons: vec![Vec::new(); page_text.len()] }
+            };
+            for index in 0..page_text.len() {
                 log.step("page_decision", json!({"page":index+1,"pages":page_text.len(),
-                    "mode":if opts.try_ocr && pdf::page_needs_ocr(text,opts.ocr_pdf_min_chars) {"ocr"} else {"native_text"}}));
+                    "mode":if plan.needs_ocr[index] {"ocr"} else {"native_text"},"basis":plan.basis,"reasons":plan.reasons[index]}));
             }
-            if opts.try_ocr && page_text.iter().any(|text| pdf::page_needs_ocr(text, opts.ocr_pdf_min_chars)) {
+            if plan.needs_ocr.iter().any(|needs| *needs) {
                 log.step("rendering_pages", json!({"kind":"pdf","pages":page_text.len()}));
                 let pages = if stream_pages {
-                    stream_pdf_ocr(path, &opts, log, Some(&page_text))?
+                    stream_pdf_ocr(path, &opts, log, Some((&page_text, &plan.needs_ocr)))?
                 } else {
                     let images = page_source::rasterize_pdf(path)
                         .context("Render PDF pages for the selected OCR engine")?;
                     anyhow::ensure!(images.len() == page_text.len(),
                         "PDF text and rendered page counts disagree; no partial OCR result was accepted");
-                    pdf::merge_ocr_pages(&page_text, opts.ocr_pdf_min_chars, |index| {
+                    pdf::merge_planned_ocr_pages(&page_text, &plan.needs_ocr, |index| {
                         log.step("recognizing_page", json!({"page":index+1,"pages":page_text.len()}));
                         ocr_image_page_numbered(&images.paths()[index], &opts, Some(index + 1)).map(|document| document.full_text)
                     })?
@@ -1387,14 +1497,34 @@ fn extract_text_from_path_with_opts_inner(
             Ok(doc)
             }
         }
-        "html" | "htm" => html::extract(path).map(|mut doc| {
+        "idml" => idml::extract(path).map(|mut doc| { doc.ext = ext.clone(); doc }),
+        "indd" | "indt" => {
+            let ocr = |bytes: &[u8], kind: &'static str| ocr_preview_image(bytes, kind, &opts);
+            let preview: Option<indd::PreviewOcr<'_>> = opts.try_ocr.then_some(&ocr);
+            indd::extract(path, preview).map(|mut doc| { doc.ext = ext.clone(); doc })
+        }
+        e if eps::EPS_EXTS.contains(&e) => {
+            let ocr = |bytes: &[u8], kind: &'static str| ocr_preview_image(bytes, kind, &opts);
+            let preview: Option<indd::PreviewOcr<'_>> = opts.try_ocr.then_some(&ocr);
+            eps::extract(path, preview).map(|mut doc| { doc.ext = ext.clone(); doc })
+        }
+        "html" | "htm" => match source_bytes {
+            Some(bytes) => html::extract_bytes(bytes),
+            None => html::extract(path),
+        }.map(|mut doc| {
             doc.ext = ext.clone();
             doc
         }),
-        e if container::kind_for_extension(e).is_some() => extract_container_from_path(path, opts.clone()),
+        e if container::kind_for_extension(e).is_some() => match source_bytes {
+            Some(bytes) => extract_container_from_bytes(path, bytes, opts.clone()),
+            None => extract_container_from_path(path, opts.clone()),
+        },
         // Templates share the DOCX package layout; only the content type differs.
-        "docx" | "dotx" | "dotm" => extract_docx(path, &ext),
-        "epub" => epub::extract(path).or_else(|native_error| {
+        "docx" | "dotx" | "dotm" => extract_docx(path, &ext, source_bytes),
+        "epub" => match source_bytes {
+            Some(bytes) => epub::extract_bytes(bytes),
+            None => epub::extract(path),
+        }.or_else(|native_error| {
             if opts.anydoc != AnydocMode::Never && anydoc_conv::is_available() {
                 eprintln!("[epub] native reader failed ({native_error:#}); trying anydoc");
                 match anydoc_conv::extract(path, &ext) {
@@ -1406,7 +1536,10 @@ fn extract_text_from_path_with_opts_inner(
             // Some malformed books contain a broken spine item alongside
             // hundreds of readable chapters. Preserve those chapters, but
             // report the omission instead of pretending it was complete.
-            epub::extract_partial(path).map_err(|partial_error| anyhow::anyhow!(
+            match source_bytes {
+                Some(bytes) => epub::extract_partial_bytes(bytes),
+                None => epub::extract_partial(path),
+            }.map_err(|partial_error| anyhow::anyhow!(
                 "strict EPUB reader: {native_error:#}; recovery: {partial_error:#}"
             ))
         }),
@@ -1416,13 +1549,20 @@ fn extract_text_from_path_with_opts_inner(
         // `.ppt` path below. On a malformed package, fall back rather than
         // fail the file outright — anydoc's parser is more forgiving, and a
         // partial extraction beats none.
-        "pptx" => pptx::extract(path).or_else(|e| {
+        "pptx" => match source_bytes {
+            Some(bytes) => pptx::extract_bytes(path, bytes),
+            None => pptx::extract(path),
+        }.or_else(|e| {
             if opts.anydoc == AnydocMode::Never {
                 return Err(e);
             }
             eprintln!("[pptx] native reader failed ({e:#}); trying anydoc");
             anydoc_conv::extract(path, &ext)
         }),
+        // Word 97-2003 `.doc`/`.dot`, Word for DOS, Windows Write and
+        // WordPerfect through the embedded legacy-doc-parser.js; the leading
+        // bytes pick the reader, and anydoc stays the `.doc` fallback.
+        e if legacy_doc_js::handles_ext(e) => legacy_doc_js::extract(path, &ext, opts.anydoc),
         // PowerPoint / spreadsheets / OpenDocument / RTF / legacy
         // `.doc`. Nothing native reads these, so this arm is purely
         // additive — before it, they fell to the `no extractor` arm and
@@ -1604,7 +1744,10 @@ fn extract_text_from_path_with_opts_inner(
                 })
             }
         }
-        e if supported(e) => text::extract(path).map(|mut doc| {
+        e if supported(e) => match source_bytes {
+            Some(bytes) => text::extract_bytes(path, bytes),
+            None => text::extract(path),
+        }.map(|mut doc| {
             doc.ext = ext.clone();
             doc
         }),
@@ -1991,6 +2134,40 @@ mod tests {
     }
 
     #[test]
+    fn presentations_and_containers_extract_from_the_bytes_already_read() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let deck = pptx::tests_support::write_sample_deck(dir.path());
+        let archive = dir.path().join("bundle.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        zip.start_file("note.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"archived member text").unwrap();
+        zip.finish().unwrap();
+        let opts = ExtractOptions { anydoc: AnydocMode::Auto, ..Default::default() };
+        for path in [&deck, &archive, &dir.path().join("book.epub")] {
+            assert!(extracts_from_source_bytes(path, &opts), "{}", path.display());
+        }
+        // Their readers open the path themselves, so bytes would be read for nothing.
+        for name in ["layout.idml", "layout.indd", "figure.eps", "old.doc", "old.wpd"] {
+            assert!(!extracts_from_source_bytes(Path::new(name), &opts), "{name}");
+        }
+        for path in [deck, archive] {
+            let expected = extract_text_from_path_with_opts(&path, opts.clone()).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            // Only the bytes remain, so a second read of the path would fail.
+            std::fs::remove_file(&path).unwrap();
+            let read_once = extract_from_source_bytes(&path, opts.clone(), &bytes).unwrap();
+            assert_eq!(read_once.full_text, expected.full_text, "{}", path.display());
+            assert_eq!(read_once.container_source, expected.container_source);
+        }
+        if anydoc_conv::is_available() {
+            let prefer = ExtractOptions { anydoc: AnydocMode::Prefer, ..Default::default() };
+            assert!(!extracts_from_source_bytes(Path::new("deck.pptx"), &prefer));
+            assert!(!extracts_from_source_bytes(Path::new("book.epub"), &prefer));
+        }
+    }
+
+    #[test]
     fn extract_dispatches_on_extension() {
         let tmp = tempfile::TempDir::new().unwrap();
         let p = tmp.path().join("hello.txt");
@@ -2342,6 +2519,31 @@ mod tests {
             err.to_string().contains("skipped at L1"),
             "error must reference L1: {err}"
         );
+    }
+
+    #[test]
+    fn publishing_and_mail_formats_dispatch_to_their_readers() {
+        for ext in ["msg", "idml", "indd", "indt", "eps", "ps", "srt", "MSG"] { assert!(supported(ext), "{ext}"); }
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, bytes: &[u8]| { let path = dir.path().join(name); std::fs::write(&path, bytes).unwrap(); path };
+        let opts = || ExtractOptions::default();
+        let idml = write("heft.IDML", &idml::synthetic_idml(&[("a", "<Content>Programmheft Herbst</Content>")], &["a"], None));
+        let doc = extract_text_from_path_with_opts(&idml, opts()).unwrap();
+        assert_eq!(doc.ext, "idml");
+        assert!(doc.full_text.contains("Programmheft Herbst"));
+        let eps = write("poster.eps", &eps::synthetic_eps(None));
+        let doc = extract_text_from_path_with_opts(&eps, opts()).unwrap();
+        assert!(doc.full_text.contains("Sommerfest im Park"));
+        let indd = write("flyer.indd", &indd::synthetic_indd("Flyer", None));
+        let doc = extract_text_from_path_with_opts(&indd, opts()).unwrap();
+        assert_eq!(doc.ext, "indd");
+        assert!(doc.tags.contains(&"extraction:metadata-only".into()));
+        let msg = write("mail.msg", &msg::fixtures::message(msg::fixtures::Options { body: Some("Siehe Anhang."), html: None, rtf: None, attachments: true }));
+        let doc = extract_text_from_path_with_opts(&msg, opts()).unwrap();
+        assert_eq!(doc.ext, "msg");
+        assert_eq!(doc.members.len(), 2);
+        let txt = write("legacy.txt", b"Gr\xfc\xdfe aus K\xf6ln");
+        assert_eq!(extract_text_from_path_with_opts(&txt, opts()).unwrap().full_text, "Grüße aus Köln");
     }
 
     #[test]

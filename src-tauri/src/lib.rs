@@ -38,6 +38,7 @@ mod ocr_reading_order;
 mod ocr_text_export;
 pub mod model_provisioning;
 pub mod model_cache;
+pub mod gpu_runtime;
 pub mod ocr_models;
 pub mod ocr_builtin_models;
 pub mod operation_log;
@@ -483,6 +484,9 @@ async fn doctor_check() -> Result<serde_json::Value, String> {
         "embedder_model_cached": embedder_cached,
         "lance_dir_exists": lance_dir.as_ref().map(|p| p.exists()).unwrap_or(false),
         "lance_dir": lance_dir.as_ref().map(|p| p.display().to_string()),
+        // Which ggml backends/devices this process registered and which one
+        // CrispEmbed uses (gpu_runtime::activate_process ran in `main`).
+        "gpu_runtime": crate::gpu_runtime::report(),
     }))
 }
 
@@ -2088,12 +2092,14 @@ async fn native_extract_text(path: String, options: Option<ArchiveExtractOptions
         if !path.is_absolute() { return Err("Native text extraction requires a local absolute file-system path".to_string()); }
         let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
         let doc = match ext.as_str() {
-            "eml" | "mbox" => extractors::extract_container_from_path(path, opts),
+            "eml" | "mbox" | "msg" => extractors::extract_container_from_path(path, opts),
             "pptx" => extractors::native_text::extract(path),
+            // InDesign, PostScript: OCR options reach their embedded previews.
+            e if extractors::publishing_ext(e) => extractors::extract_text_from_path_with_opts(path, opts),
             // Office formats without a webview reader: legacy Word, Excel,
             // PowerPoint, OpenDocument, RTF and Word templates.
             e if extractors::office_native_ext(e) => extractors::extract_text_from_path(path),
-            _ => return Err("Native text extraction supports EML, MBOX, PPTX and Office files only".to_string()),
+            _ => return Err("Native text extraction supports EML, MSG, MBOX, PPTX, InDesign, PostScript and Office files only".to_string()),
         }.map_err(|error| format!("{error:#}"))?;
         extractors::native_text::NativeExtractionResult::from_document(doc).map_err(|error| format!("{error:#}"))
     }).await.map_err(|error| format!("Native extraction worker failed: {error}"))?
@@ -3181,6 +3187,11 @@ async fn run_mistralrs_query(
 pub fn run() {
     #[cfg(feature = "desktop")]
     initialize_logging();
+    // The GUI has no console in release builds; repeat the startup line from
+    // gpu_runtime::activate_process (run in `main`) into the app log.
+    if let Some(report) = gpu_runtime::report() {
+        app_log!("info", "gpu-runtime: {}", report.summary());
+    }
     // `mut` is only used by the `sidecars` block below, so a sandboxed
     // build has nothing to reassign. Allowed rather than restructured: the
     // plugin list stays one readable chain, and the alternative is two
@@ -3708,6 +3719,10 @@ pub fn run() {
             drives::tauri_commands::drive_native_support,
             drives::tauri_commands::drive_native_refresh,
             doctor_check,
+            gpu_runtime::commands::gpu_runtime_status,
+            gpu_runtime::commands::gpu_runtime_install_cuda,
+            gpu_runtime::commands::gpu_runtime_remove_cuda,
+            gpu_runtime::commands::gpu_runtime_set_preference,
             images::tauri_commands::images_list,
             images::tauri_commands::images_default_extensions,
             images::tauri_commands::images_thumbnail,

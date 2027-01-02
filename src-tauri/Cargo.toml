@@ -20,6 +20,8 @@ tauri-build = { version = "2", features = [] }
 # lance-encoding (transitive via lancedb) needs `protoc` at build time.
 # Bundle it so users don't have to install protobuf-compiler separately.
 protoc-bin-vendored = "3"
+# Reads `build.frontendDist` from tauri.conf.json for the release frontend check.
+serde_json = "1"
 
 [dependencies]
 crisp-smb-source = { path = "../crates/crisp-smb-source" }
@@ -68,9 +70,21 @@ crisp-docx-align = { path = "../../crisp-docx/crates/crisp-docx-align", features
 # deliberately, after re-running the extractor tests — not via `cargo
 # update`. Off by default; see the `anydoc` feature.
 anydoc           = { version = "=0.2.5", optional = true }
+# Embedded QuickJS (MIT) for the vendored legacy-doc-parser.js bundle; see the
+# `legacy-doc-js` feature.
+rquickjs         = { version = "0.15", optional = true }
 html2text        = "0.16.7"
 scraper          = { version = "=0.25.0", default-features = false }
 encoding_rs      = "=0.8.35"
+# Statistical charset detection for plain text without a BOM or declaration
+# (Windows-1252, ISO-8859-x, Shift_JIS, …). Apache-2.0 OR MIT.
+chardetng        = "1.0"
+# Compound File Binary reader for Outlook `.msg` messages. Already in the
+# graph through anydoc; MIT/Apache-2.0.
+cfb              = "0.14"
+# Per-page PDF classification (scanned / text / broken encoding) for the OCR
+# page decision. Ships with anydoc anyway, so it rides on that feature. MIT.
+pdf-inspector    = { version = "1.27", optional = true, default-features = false }
 # Bounded MIME parsing and checked, lazy decoding (requires Rust 1.98+).
 mail-parser      = { version = "=1.0.1", features = ["full_encoding"] }
 futures          = "0.3"
@@ -313,7 +327,7 @@ default = []
 # were dead code in every shipped artifact. Kept on ONE line — the compliance
 # guards parse this file line-by-line, and a wrapped feature list is invisible
 # to them.
-desktop = ["dep:notify", "dep:walkdir", "dep:mistralrs", "reqwest/native-tls", "dep:feed-rs", "ocr-text-export", "ocr-office", "drive-filen-native", "drive-internxt-native", "cloud-backup", "anydoc"]
+desktop = ["dep:notify", "dep:walkdir", "dep:mistralrs", "reqwest/native-tls", "dep:feed-rs", "ocr-text-export", "ocr-office", "drive-filen-native", "drive-internxt-native", "cloud-backup", "anydoc", "legacy-doc-js"]
 # Structured Word/XLSX export of reviewed OCR objects. Figures are embedded
 # with explicit pixel sizes (Pic::new_with_dimensions), so docx-rs keeps its
 # image decoder feature off, as for ocr-text-export.
@@ -361,7 +375,12 @@ desktop-mas = ["desktop"]
 # .dotx/.odt converted (23/25 .doc; the two failures were a WordPerfect and a
 # Word for DOS file named .doc), with 100% word recall against the reference
 # legacy DOC parser where both produced text and text for 9 files it rejects.
-anydoc = ["dep:anydoc"]
+anydoc = ["dep:anydoc", "dep:pdf-inspector"]
+# Legacy word-processing text (Word 97-2003 .doc/.dot, Word for DOS, Windows
+# Write, Word for Windows 1.x/2.x, WordPerfect 5.x) through the vendored
+# legacy-doc-parser.js bundle (MPL-2.0) in an embedded QuickJS runtime.
+# In-process, no subprocess; see src/extractors/legacy_doc_js.rs.
+legacy-doc-js = ["dep:rquickjs"]
 aitoolkit = []
 # Optional connector for an explicitly configured cloud-backup-compatible API.
 # Desktop builds include the client; no endpoint or credentials are bundled.
@@ -496,6 +515,10 @@ crispasr-cuda     = ["crispasr", "crispasr/cuda", "crispasr-sys/cuda"]
 # file is unchanged.
 sysinfo = "0.33"
 arboard = "3"
+# Run-time access to ggml's backend registry (gpu_runtime::ggml): device
+# diagnostics and loading the optional CUDA pack module. 0.8.9 is already in
+# the lock file through other crates.
+libloading = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 cap-std = "=4.0.3"

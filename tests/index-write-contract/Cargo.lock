@@ -2533,6 +2533,7 @@ dependencies = [
  "deunicode",
  "futures",
  "hex",
+ "lance",
  "lancedb",
  "protoc-bin-vendored",
  "quote",
@@ -2545,6 +2546,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

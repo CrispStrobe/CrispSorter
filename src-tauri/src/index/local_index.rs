@@ -1107,16 +1107,14 @@ impl LocalIndex {
         if let lancedb::query::Select::Columns(ref cols) = search_result_columns() {
             sparse_cols.extend(cols.iter().cloned());
         }
-        let batches: Vec<RecordBatch> = self
+        // The volume filter may use the `volume_id` scalar index, so the cap
+        // is applied here rather than by Lance (see `collect_capped`).
+        let sparse_query = self
             .table
             .query()
             .only_if(filter)
-            .select(lancedb::query::Select::Columns(sparse_cols))
-            .limit(candidate_doc_ids.len() * 8)
-            .execute()
-            .await?
-            .try_collect()
-            .await?;
+            .select(lancedb::query::Select::Columns(sparse_cols));
+        let batches = collect_capped(sparse_query, candidate_doc_ids.len() * 8).await?;
 
         // Walk each row, deserialize sparse JSON, score against query.
         let mut best: std::collections::HashMap<String, (SearchResult, f32)> =
@@ -1338,16 +1336,8 @@ impl LocalIndex {
                 filter.push_str(trimmed);
             }
         }
-        let batches: Vec<RecordBatch> = self
-            .table
-            .query()
-            .only_if(filter)
-            .limit(doc_ids.len())
-            .execute()
-            .await?
-            .try_collect()
-            .await?;
-        Ok(batches)
+        // `extra_sql` may filter on an indexed column (see `collect_capped`).
+        collect_capped(self.table.query().only_if(filter), doc_ids.len()).await
     }
 
     /// Wrapper around [`Self::fetch_by_doc_ids_filtered`] that returns
@@ -1619,6 +1609,13 @@ impl LocalIndex {
     /// filtering in `query_documents`. Safe to call repeatedly — LanceDB
     /// will replace old indexes. Typically called once after the first
     /// bulk L1 ingest or whenever the table grows significantly.
+    ///
+    /// Lance 2.0 applies LIMIT/OFFSET to a scalar-index match *before* the
+    /// rest of the predicate, so an unordered query with a limit whose
+    /// filter touches an indexed column can drop matching rows. Such queries
+    /// must cap rows with [`collect_capped`] instead of `.limit()`; ordered
+    /// scans (`query_documents`) are not affected because the limit stays
+    /// above the sort.
     pub async fn build_scalar_index(&self) -> Result<()> {
         let _guard = self.write_guard().await?;
         self.table
@@ -2490,13 +2487,12 @@ impl LocalIndex {
             Some(p) => base.only_if(p),
             None => base,
         };
-        let batches: Vec<RecordBatch> = q
-            .select(lancedb::query::Select::Columns(vec!["tags".to_owned()]))
-            .limit(200_000)
-            .execute()
-            .await?
-            .try_collect()
-            .await?;
+        // `volume_id IN (...)` may use the scalar index: cap in code.
+        let batches = collect_capped(
+            q.select(lancedb::query::Select::Columns(vec!["tags".to_owned()])),
+            200_000,
+        )
+        .await?;
 
         let mut counts: HashMap<String, u64> = HashMap::new();
         for batch in &batches {
@@ -2623,9 +2619,10 @@ impl LocalIndex {
     /// `/Volumes/Archive`) from all indexed rows. `parent = "/Users/alice"`
     /// returns `Documents`, `Downloads`, etc.
     ///
-    /// The BTree scalar index on `parent_dir` means the `LIKE 'parent%'`
-    /// predicate is index-accelerated — only the relevant leaf pages are
-    /// scanned, not the whole table.
+    /// Lance 2.0 does not answer `LIKE 'parent%'` from the BTree index on
+    /// `parent_dir`; the predicate is evaluated during the scan. The row cap
+    /// is applied in code so the result stays correct if a later Lance
+    /// version starts using the index for it (see `collect_capped`).
     pub async fn folder_children(
         &self,
         parent: &str,
@@ -2646,16 +2643,15 @@ impl LocalIndex {
         }
 
         // We only need the parent_dir column — project it to minimise data transfer.
-        let batches: Vec<RecordBatch> = self
-            .table
-            .query()
-            .only_if(&pred)
-            .select(lancedb::query::Select::Columns(vec!["parent_dir".to_owned()]))
-            .limit(200_000)   // safety cap: 200k distinct rows at ~50 B/row ≈ 10 MB
-            .execute()
-            .await?
-            .try_collect()
-            .await?;
+        // Safety cap: 200k rows at ~50 B/row ≈ 10 MB.
+        let batches = collect_capped(
+            self.table
+                .query()
+                .only_if(&pred)
+                .select(lancedb::query::Select::Columns(vec!["parent_dir".to_owned()])),
+            200_000,
+        )
+        .await?;
 
         // Group by immediate child segment. For parent="/Users/alice", a row
         // with parent_dir="/Users/alice/Documents/Papers" contributes 1 to "Documents".
@@ -4027,6 +4023,33 @@ async fn migrate_add_volume_id_column(table: &Table) -> Result<()> {
 }
 
 // ── PLAN P9 query helpers ─────────────────────────────────────────────────
+
+/// Run an unordered filtered query and keep its first `cap` matching rows.
+///
+/// The cap is applied while streaming, never passed to Lance as a LIMIT.
+/// Lance 2.0 (lance 2.0.0 via lancedb 0.26.2) pushes a LIMIT/OFFSET into the
+/// scalar-index part of a filter and evaluates the remaining predicate only on
+/// the rows that survive it: `volume_id IN ('v') AND doc_id IN ('d') LIMIT 8`
+/// reads the first 8 rows the `volume_id` index matches and returns only those
+/// of them whose `doc_id` is `'d'`, often none. Any unordered query whose
+/// filter can touch an indexed column (`build_scalar_index`) and needs a row
+/// cap must use this. The stream is dropped once the cap is reached, so the
+/// scan stops early as it would with a LIMIT.
+pub(crate) async fn collect_capped(
+    query: lancedb::query::Query,
+    cap: usize,
+) -> Result<Vec<RecordBatch>> {
+    let mut stream = query.execute().await?;
+    let mut batches = Vec::new();
+    let mut remaining = cap;
+    while remaining > 0 {
+        let Some(batch) = stream.try_next().await? else { break };
+        let batch = if batch.num_rows() > remaining { batch.slice(0, remaining) } else { batch };
+        remaining -= batch.num_rows();
+        batches.push(batch);
+    }
+    Ok(batches)
+}
 
 /// Translate a `DocumentFilter` into the predicate string we hand to
 /// LanceDB's `only_if`. Returns `None` when the filter is wide open

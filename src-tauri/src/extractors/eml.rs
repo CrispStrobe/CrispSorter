@@ -94,13 +94,13 @@ fn parse_message(raw: &[u8]) -> Result<ExtractedDocument> {
         ..Default::default()
     };
     let Some(message) = parser().parse(raw) else {
-        append(&mut doc.full_text, &String::from_utf8_lossy(raw))?;
+        append(&mut doc.full_text, &super::text_encoding::decode_text(raw).text)?;
         return Ok(doc);
     };
     // Headerless files remain useful plain text rather than an empty successful
     // extraction. A declared text/plain body retains literal markup verbatim.
     if message.headers().is_empty() {
-        append(&mut doc.full_text, &String::from_utf8_lossy(raw))?;
+        append(&mut doc.full_text, &super::text_encoding::decode_text(raw).text)?;
         return Ok(doc);
     }
     for part in message.parts() {
@@ -219,12 +219,12 @@ pub(crate) fn decode_container(path: &Path, depth: usize, budget: &mut super::co
     let raw = super::html::read_bounded(path, MAX_MESSAGE_BYTES)?;
     let mut doc = ExtractedDocument { ext: "eml".into(), ..Default::default() };
     let Some(message) = parser().parse(&raw) else {
-        append(&mut doc.full_text, &String::from_utf8_lossy(&raw))?;
+        append(&mut doc.full_text, &super::text_encoding::decode_text(&raw).text)?;
         return Ok(DecodedContainer { own: doc, entries: Vec::new() });
     };
     let root = message.root();
     if root.headers().is_empty() {
-        append(&mut doc.full_text, &String::from_utf8_lossy(&raw))?;
+        append(&mut doc.full_text, &super::text_encoding::decode_text(&raw).text)?;
         return Ok(DecodedContainer { own: doc, entries: Vec::new() });
     }
     for part in message.parts() {

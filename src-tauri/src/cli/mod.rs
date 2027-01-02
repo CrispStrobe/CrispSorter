@@ -68,7 +68,7 @@ mod pdf_options;
 pub const SUBCOMMANDS: &[&str] = &[
     "version", "doctor", "catalog", "index", "batch", "chat", "images",
     "sync", "ocr", "ocr-batch-worker", "kie", "table", "math-ocr", "zone", "pdf", "docx", "convert",
-    "search", "watch", "drives", "secrets", "intended-purpose", "models", "manpage", "completion", "help", "--help", "-h",
+    "search", "watch", "drives", "secrets", "intended-purpose", "models", "runtime", "manpage", "completion", "help", "--help", "-h",
     "--version", "-V",
 ];
 
@@ -111,6 +111,39 @@ struct Cli {
     accept_intended_purpose: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum RuntimeCmd {
+    /// Devices this process registered, the chosen device and the CUDA pack state.
+    Status {
+        /// Also query device memory (creates a CUDA context).
+        #[arg(long)]
+        memory: bool,
+    },
+    /// Download, verify (SHA-256 against the pinned lock) and install a pack.
+    Install {
+        #[arg(value_parser = ["cuda"])]
+        pack: String,
+        /// Install from a local archive instead of downloading (still verified).
+        #[arg(long)]
+        from: Option<PathBuf>,
+    },
+    /// Remove an installed pack (takes effect at the next start if it is loaded).
+    Remove {
+        #[arg(value_parser = ["cuda"])]
+        pack: String,
+    },
+    /// Re-hash every installed file against the install manifest.
+    Verify {
+        #[arg(value_parser = ["cuda"])]
+        pack: String,
+    },
+    /// Device preference: auto (CUDA > discrete Vulkan > CPU), cuda, vulkan or cpu.
+    Prefer {
+        #[arg(value_parser = ["auto", "cuda", "vulkan", "cpu"])]
+        device: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -218,6 +251,11 @@ enum Command {
     Version,
     /// Check the environment — model paths, optional system tools, etc.
     Doctor,
+    /// GPU runtime: ggml devices, device preference and the optional CUDA pack.
+    Runtime {
+        #[command(subcommand)]
+        cmd: RuntimeCmd,
+    },
     /// Catalog (Cathy/Catfish .caf) operations.
     Catalog {
         #[command(subcommand)]
@@ -2392,6 +2430,7 @@ fn run_on_current_stack() -> ExitCode {
     let result: Result<(), String> = match cli.command {
         Command::Version => cmd_version(cli.format),
         Command::Doctor => cmd_doctor(cli.format),
+        Command::Runtime { cmd } => cmd_runtime(cli.format, cmd),
         Command::Catalog { cmd } => match cmd {
             CatalogCmd::Scan { folder, out, hash, max_size, allow_partial, follow_symlinks } => {
                 cmd_catalog_scan(cli.format, folder, out, hash, max_size, allow_partial, follow_symlinks)
@@ -3033,6 +3072,7 @@ fn cmd_doctor(out: OutFormat) -> Result<(), String> {
                     .map(|p| p.exists())
                     .unwrap_or(false),
                 "lance_dir": lance_dir.as_ref().map(|p| p.display().to_string()),
+                "gpu_runtime": crate::gpu_runtime::report(),
             });
             println!("{}", payload);
         }
@@ -3053,6 +3093,60 @@ fn cmd_doctor(out: OutFormat) -> Result<(), String> {
 }
 
 fn yn(b: bool) -> &'static str { if b { "✓" } else { "✗" } }
+
+fn cmd_runtime(out: OutFormat, cmd: RuntimeCmd) -> Result<(), String> {
+    use crate::gpu_runtime as rt;
+    let print = |value: serde_json::Value, text: &dyn Fn(&serde_json::Value)| match out {
+        OutFormat::Json => println!("{value}"),
+        OutFormat::Text => text(&value),
+    };
+    match cmd {
+        RuntimeCmd::Status { memory } => {
+            let status = rt::status_json(memory);
+            print(status, &|v| {
+                if let Some(report) = rt::report() {
+                    println!("{}", report.summary());
+                }
+                let pack = &v["cuda_pack"];
+                println!("CUDA pack available for {}: {}", v["platform"].as_str().unwrap_or("?"), yn(pack["available"].as_bool() == Some(true)));
+                println!("CUDA pack installed:              {}", yn(pack["installed"].as_bool() == Some(true)));
+                if let Some(e) = pack["installed_error"].as_str() { println!("  problem: {e}"); }
+                for gpu in v["nvidia"]["gpus"].as_array().into_iter().flatten() {
+                    println!("NVIDIA: {} (driver {})", gpu["name"].as_str().unwrap_or("?"), gpu["driver_version"].as_str().unwrap_or("?"));
+                }
+                if v["restart_required"].as_bool() == Some(true) { println!("Restart required for changes to take effect."); }
+            });
+        }
+        RuntimeCmd::Install { pack: _, from } => {
+            let mut last = 0u64;
+            let installed = rt::install_cuda(from.as_deref(), |done, total| {
+                if done == total || done.saturating_sub(last) >= 16 << 20 {
+                    last = done;
+                    eprintln!("[runtime] {:.1}/{:.1} MB", done as f64 / 1e6, total as f64 / 1e6);
+                }
+            })?;
+            print(serde_json::json!({"installed": installed, "restart_required": true}), &|_| {
+                println!("CUDA pack {} installed in {}; restart CrispSorter to use it.", installed.release, rt::root_dir().display());
+            });
+        }
+        RuntimeCmd::Remove { pack: _ } => {
+            let now = rt::pack::remove(&rt::root_dir(), rt::CUDA)?;
+            print(serde_json::json!({"removed": true, "immediate": now}), &|_| {
+                println!("{}", if now { "CUDA pack removed." } else { "CUDA pack is in use; it will be removed at the next start." });
+            });
+        }
+        RuntimeCmd::Verify { pack: _ } => {
+            let manifest = rt::pack::check_installed(&rt::root_dir(), rt::CUDA, rt::lock::runtime_ggml_commit(), true)?;
+            print(serde_json::json!({"verified": true, "pack": manifest}), &|_| println!("CUDA pack verified: every file matches its pinned SHA-256."));
+        }
+        RuntimeCmd::Prefer { device } => {
+            let pref = rt::DevicePreference::parse(&device).ok_or("unknown device preference")?;
+            rt::save_preference(pref)?;
+            print(serde_json::json!({"preference": pref}), &|_| println!("Device preference set to {} (next start).", pref.as_str()));
+        }
+    }
+    Ok(())
+}
 
 /// Check the host-side prerequisites for a FUSE mount without trying to
 /// mount anything.  This keeps `doctor` useful in packaged builds where the
@@ -3462,6 +3556,12 @@ enum IndexCmd {
         /// Concurrent SHA-256 reads under the writer lease. Use 1 for serial verification.
         #[arg(long, default_value_t = crate::index::ingest::IngestConfig::default().source_verify_jobs, value_parser = clap::value_parser!(u8).range(1..=4))]
         source_verify_jobs: u8,
+        /// How the writer proves each file unchanged before committing it.
+        /// `identity` compares the size, timestamps and file ID recorded
+        /// while reading and re-hashes only on a difference; `full`
+        /// re-hashes every file under the writer lease.
+        #[arg(long, default_value = "identity", value_parser = ["identity", "full"])]
+        source_verify: String,
         /// Embedder model. Default: bge-m3.
         #[arg(long, default_value = "bge-m3")]
         model: String,
@@ -4032,71 +4132,122 @@ impl IndexIngestReport {
         self.indexed += 1;
     }
 
-    async fn flush_text_batch(
+    /// Hand a text batch to the writer and return, so the next batches are
+    /// prepared while it commits. At most `TEXT_COMMITS_IN_FLIGHT` batches
+    /// wait for the writer; the oldest is reported first, which keeps the
+    /// output in input order.
+    async fn submit_text_batch(
         &mut self,
         out: OutFormat,
-        pipeline: &crate::index::IngestPipeline,
-        batch: &mut Vec<(PathBuf, crate::index::RawDocument)>,
+        pipeline: &std::sync::Arc<crate::index::IngestPipeline>,
+        batch: &mut Vec<PreparedSource>,
+        in_flight: &mut std::collections::VecDeque<TextCommit>,
     ) {
         if batch.is_empty() {
             return;
         }
-        if batch.len() > 1 {
-            let raws = batch.iter().map(|(_, raw)| raw.clone()).collect();
-            let sources = batch.iter().map(|(path, raw)| (path.clone(), raw.source_hash.clone())).collect();
-            match pipeline.ingest_documents_batch_verified(raws, sources).await {
-                Ok(_) => {
-                    // Each plain text-only document contributes one searchable row.
-                    for (path, _) in batch.drain(..) {
-                        self.record(out, &path, Ok(1));
-                    }
-                    return;
-                }
-                Err(error) => eprintln!("[ingest] batch write failed; retrying each file: {error:#}"),
-            }
+        while in_flight.len() >= TEXT_COMMITS_IN_FLIGHT {
+            self.finish_oldest_text_commit(out, pipeline, in_flight).await;
         }
-        for (path, raw) in batch.drain(..) {
-            let result = pipeline.ingest_verified_document(raw, path.clone()).await;
-            self.record(out, &path, result.map(|stats| stats.chunk_count));
+        let items = std::mem::take(batch);
+        let raws = items.iter().map(|(_, raw, _)| raw.clone()).collect();
+        let receipts = items.iter().map(|(_, _, receipt)| receipt.clone()).collect();
+        let writer = pipeline.clone();
+        let commit = tokio::spawn(async move { writer.ingest_documents_batch_read(raws, receipts).await });
+        in_flight.push_back(TextCommit { items, commit });
+    }
+
+    /// Wait for every submitted batch and report them in order.
+    async fn finish_text_commits(
+        &mut self,
+        out: OutFormat,
+        pipeline: &crate::index::IngestPipeline,
+        in_flight: &mut std::collections::VecDeque<TextCommit>,
+    ) {
+        while !in_flight.is_empty() {
+            self.finish_oldest_text_commit(out, pipeline, in_flight).await;
+        }
+    }
+
+    /// Wait for the oldest submitted batch and report it. A failed batch is
+    /// retried file by file.
+    async fn finish_oldest_text_commit(
+        &mut self,
+        out: OutFormat,
+        pipeline: &crate::index::IngestPipeline,
+        in_flight: &mut std::collections::VecDeque<TextCommit>,
+    ) {
+        let Some(TextCommit { items, commit }) = in_flight.pop_front() else {
+            return;
+        };
+        let result = match commit.await {
+            Ok(result) => result,
+            Err(error) => Err(anyhow::anyhow!("index writer task: {error}")),
+        };
+        match result {
+            Ok(stats) if items.len() == 1 => self.record(out, &items[0].0, Ok(stats.chunk_count)),
+            Ok(_) => {
+                // Each plain text-only document contributes one searchable row.
+                for (path, _, _) in &items {
+                    self.record(out, path, Ok(1));
+                }
+            }
+            Err(error) if items.len() == 1 => self.record(out, &items[0].0, Err(error)),
+            Err(error) => {
+                eprintln!("[ingest] batch write failed; retrying each file: {error:#}");
+                for (path, raw, receipt) in items {
+                    let result = pipeline.ingest_read_document(raw, receipt).await;
+                    self.record(out, &path, result.map(|stats| stats.chunk_count));
+                }
+            }
         }
     }
 }
 
+/// A prepared file: its path, document and single-read receipt.
+type PreparedSource = (PathBuf, crate::index::RawDocument, crate::index::ingest::SourceReceipt);
+
+/// Batches submitted to the writer at once: while one commits, the next can
+/// already be queued, so the writer continues its lease session with it.
+const TEXT_COMMITS_IN_FLIGHT: usize = 2;
+
+/// A text batch the writer task is committing.
+struct TextCommit {
+    items: Vec<PreparedSource>,
+    commit: tokio::task::JoinHandle<anyhow::Result<crate::index::IngestStats>>,
+}
+
+/// Read the file once: fingerprint it, record its identity for the writer's
+/// unchanged-source check, and extract from the same bytes when the format
+/// allows it and the file is at most `SHARED_READ_BYTES`.
 fn prepare_index_document(
     p: &Path,
     owner: &str,
     options: crate::extractors::ExtractOptions,
-    share_pdf_bytes: bool,
-) -> anyhow::Result<crate::index::RawDocument> {
+) -> anyhow::Result<(crate::index::RawDocument, crate::index::ingest::SourceReceipt)> {
     use anyhow::Context;
-    use sha2::{Digest, Sha256};
 
     let log = crate::operation_log::enabled("debug").then(|| {
         crate::operation_log::OperationLog::start("index.prepare_source", serde_json::json!({"surface":"cli"}))
     });
-    let bytes = if share_pdf_bytes
-        && options.anydoc != crate::extractors::AnydocMode::Prefer
-        && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-    {
-        Some(std::fs::read(p).context("reading PDF source")?)
+    let keep = if crate::extractors::extracts_from_source_bytes(p, &options) {
+        crate::index::source_read::SHARED_READ_BYTES
     } else {
-        None
+        0
     };
-    let source_hash = match &bytes {
-        Some(bytes) => hex::encode(Sha256::digest(bytes)),
-        None => crate::index::ingest::hash_local_source(p).context("hashing source")?,
-    };
+    let mut read = crate::index::source_read::read_source(p, keep).context("reading source")?;
     if let Some(log) = &log {
-        log.step("source_hashed", serde_json::json!({"reused": bytes.is_some()}));
+        log.step("source_hashed", serde_json::json!({"reused": read.bytes.is_some()}));
     }
-    let extracted = match &bytes {
-        Some(bytes) => crate::extractors::extract_pdf_from_bytes(p, options, bytes),
+    let extracted = match read.bytes.take() {
+        Some(bytes) => crate::extractors::extract_from_source_bytes(p, options, &bytes),
         None => crate::extractors::extract_text_from_path_with_opts(p, options),
     }?;
-    drop(bytes);
     if let Some(log) = &log {
         log.step("text_extracted", serde_json::Value::Null);
     }
+    let receipt = crate::index::ingest::SourceReceipt::from_read(p.to_path_buf(), &read);
+    let source_hash = read.sha256.clone();
     let container = crate::index::container_extract::from_extraction(&extracted)?;
     let indexed_text = crate::index::container_extract::indexed_text(&extracted).to_owned();
     let loc = crate::index::location::FileLocation::Local {
@@ -4104,18 +4255,17 @@ fn prepare_index_document(
         machine_id: uuid::Uuid::nil(),
         path: p.to_path_buf(),
     };
-    let meta = p.metadata().ok();
     let raw = crate::index::RawDocument {
         full_text: indexed_text, full_text_md: String::new(),
         headings: extracted.headings, title: None, author: None, year: None,
         filename: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         ext: extracted.ext, language: String::new(),
         source_hash, location_uri: loc.to_uri(), owner_id: owner.to_owned(), tags: extracted.tags,
-        mtime_unix: meta.as_ref().and_then(|m| m.modified().ok())
+        mtime_unix: read.modified
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs() as i64),
         images_indexed: false,
-        file_size: meta.map(|m| m.len() as i64),
+        file_size: Some(read.len as i64),
         volume_id: crate::volume::volume_id_for_path(p),
         parent_dir: p.parent().and_then(|d| d.to_str()).map(|s| s.to_owned()),
         translated_text: extracted.translated_text,
@@ -4142,7 +4292,7 @@ fn prepare_index_document(
     if let Some(log) = &log {
         log.succeed(serde_json::Value::Null);
     }
-    Ok(raw)
+    Ok((raw, receipt))
 }
 
 async fn cmd_index_async(
@@ -4558,6 +4708,7 @@ async fn cmd_index_async(
             text_batch_size,
             prepare_jobs,
             source_verify_jobs,
+            source_verify,
             model,
             device,
             ocr,
@@ -4653,13 +4804,16 @@ async fn cmd_index_async(
                 &crate::index::config_persist::load(&data_dir),
                 data_dir.join("models"),
             );
-            let pipeline = IngestPipeline::new(
+            let source_verify = crate::index::source_read::SourceVerifyMode::from_name(&source_verify)
+                .unwrap_or_default();
+            let pipeline = std::sync::Arc::new(IngestPipeline::new(
                 std::sync::Arc::new(fts),
                 std::sync::Arc::new(local),
                 embedder_arc,
-                IngestConfig { text_only, source_verify_jobs, ..Default::default() },
+                IngestConfig { text_only, source_verify_jobs, source_verify, ..Default::default() },
             )
-            .with_ner(ner);
+            .with_ner(ner));
+            let mut in_flight = std::collections::VecDeque::new();
 
             let mut report = IndexIngestReport::default();
             let mut batch = Vec::new();
@@ -4689,7 +4843,7 @@ async fn cmd_index_async(
                             // Hold the permit until the blocking work exits, even
                             // if its caller has already reported a timeout.
                             let _slot = slot;
-                            prepare_index_document(&source, &owner, options, native_text_only)
+                            prepare_index_document(&source, &owner, options)
                         })
                         .await?
                     };
@@ -4718,8 +4872,8 @@ async fn cmd_index_async(
             });
             while let Some((path, result)) = ready_rx.recv().await {
                 let p = &path;
-                let raw = match result {
-                    Ok(raw) => raw,
+                let (raw, receipt) = match result {
+                    Ok(prepared) => prepared,
                     Err(error) => {
                         eprintln!("skip {}: {error:#}", p.display());
                         report.errors += 1;
@@ -4741,21 +4895,23 @@ async fn cmd_index_async(
                     if batch.len() == usize::from(text_batch_size)
                         || batch_bytes > TEXT_INGEST_BATCH_BYTES - text_bytes
                     {
-                        report.flush_text_batch(out, &pipeline, &mut batch).await;
+                        report.submit_text_batch(out, &pipeline, &mut batch, &mut in_flight).await;
                         batch_bytes = 0;
                     }
                     batch_bytes += text_bytes;
-                    batch.push((p.clone(), raw));
+                    batch.push((p.clone(), raw, receipt));
                     continue;
                 }
 
-                report.flush_text_batch(out, &pipeline, &mut batch).await;
+                report.submit_text_batch(out, &pipeline, &mut batch, &mut in_flight).await;
+                report.finish_text_commits(out, &pipeline, &mut in_flight).await;
                 batch_bytes = 0;
-                let result = pipeline.ingest_verified_document(raw, p.clone()).await;
+                let result = pipeline.ingest_read_document(raw, receipt).await;
                 report.record(out, p, result.map(|stats| stats.chunk_count));
             }
             preparation.await.map_err(|error| format!("source preparation task: {error}"))?;
-            report.flush_text_batch(out, &pipeline, &mut batch).await;
+            report.submit_text_batch(out, &pipeline, &mut batch, &mut in_flight).await;
+            report.finish_text_commits(out, &pipeline, &mut in_flight).await;
             let IndexIngestReport { indexed: ok, errors: errs, empty_docs } = report;
             eprintln!(
                 "{ok} ingested ({} searchable, {} with no text), {errs} errors",

@@ -118,7 +118,8 @@ jobs:
             artifact: CrispSorter-nightly-windows-x86_64.zip
             llama_asset: llama-b8340-bin-win-vulkan-x64.zip
             sidecar_name: llama-server-x86_64-pc-windows-msvc.exe
-            crispembed_lib_asset: crispembed-windows-x86_64.zip
+            # The same runtime as release.yml: Vulkan, CPU backend included.
+            crispembed_lib_asset: crispembed-windows-x86_64-vulkan.zip
             crispasr_lib_asset: libcrispasr-windows-x86_64-vulkan.tar.gz
             pdfium_asset: pdfium-win-x64.tgz
             pdfium_lib_glob: bin/pdfium.dll
@@ -383,7 +384,9 @@ jobs:
       - name: Build app (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: cargo build --release --bin crispsorter -p crispsorter --features "${{ matrix.features }}"
+        # Through the Tauri CLI, which adds `custom-protocol`: a plain cargo
+        # release build embeds no frontend and opens a blank window.
+        run: npx tauri build --no-bundle --features "${{ matrix.features }}"
 
       - name: Package Linux .deb
         if: runner.os == 'Linux'
@@ -436,7 +439,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "$exeDir/crispsorter.exe" $stage/
           Get-ChildItem -Path $exeDir -Filter "*.dll" -File | Copy-Item -Destination $stage/ -Force -ErrorAction SilentlyContinue
-          foreach ($srcDir in @("_sibling/CrispEmbed/build", "_sibling/CrispASR/build-flutter-bundle")) {
+          # CrispASR first, CrispEmbed last: both ship ggml*.dll under the same
+          # names and CrispEmbed's must win (see the matrix in release.yml).
+          foreach ($srcDir in @("_sibling/CrispASR/build-flutter-bundle", "_sibling/CrispEmbed/build")) {
             if (Test-Path $srcDir) {
               Get-ChildItem -Path $srcDir -Recurse -Filter "*.dll" -File | Copy-Item -Destination $stage/ -Force -ErrorAction SilentlyContinue
             }
@@ -445,6 +450,8 @@ jobs:
           Copy-Item -Path "src-tauri/bin/*" -Destination "$stage/bin/" -Force -Recurse
           Copy-Item -Path "src-tauri/bin/*" -Destination "$stage/resources/bin/" -Force -Recurse
           if (Test-Path "src-tauri/bin/pdfium.dll") { Copy-Item "src-tauri/bin/pdfium.dll" "$stage/pdfium.dll" -Force }
+          python scripts/check_native_runtime_stage.py --stage $stage --runtime _sibling/CrispEmbed/build --require ggml-vulkan.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Portable stage does not carry the CrispEmbed runtime ggml' }
           Compress-Archive -Path "$stage/*" -DestinationPath "${{ matrix.artifact }}" -Force
 
       - uses: actions/upload-artifact@v4

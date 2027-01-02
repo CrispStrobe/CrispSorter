@@ -565,6 +565,19 @@ extending that rewrite — keep the regex anchors tight (`\.\./\.\./X/y`)
 so unrelated `path = "..."` strings in Cargo.toml aren't accidentally
 rewritten.
 
+### Local Windows builds with `audio-glint` need `CXXFLAGS=-D_USE_MATH_DEFINES`
+
+The vendored C++ in crates.io `glint-audio-sys` (0.11.0 and 0.12.0) uses
+`M_PI` in `aac_decoder.cpp` without defining `_USE_MATH_DEFINES`, and the
+MSVC `<cmath>` only declares `M_PI` with that macro. A local Windows build
+with the `audio-glint` feature therefore fails in the crate's build script
+with `error C2065: "M_PI": undeclared identifier`. This is not a problem in
+CrispSorter code. CI and release set `CXXFLAGS: -D_USE_MATH_DEFINES` on
+Windows; set the same before a local build (`$env:CXXFLAGS =
+'-D_USE_MATH_DEFINES'` in PowerShell, `export CXXFLAGS=-D_USE_MATH_DEFINES`
+in Git Bash). The proper fix belongs in glint: define the macro before
+`<cmath>` or define `M_PI` when it is missing.
+
 ### `crispembed` optional path dep still needs to resolve
 `src-tauri/Cargo.toml` has `crispembed` as an optional dep at path `../../CrispEmbed/crispembed`.
 Cargo resolves ALL path deps (even optional ones) during `cargo metadata`, so if the sibling repo
@@ -620,8 +633,12 @@ loads the webview from there. Release builds use `frontendDist: "../build"` inst
 
 * **`npm run tauri dev`** is the right dev command — it spawns vite on :1420 and cargo together.
 * **`cargo run` alone** points at `:1420` and gets nothing → white screen if vite isn't up.
-* **`cargo build --release && ./target/release/tauri-app`** uses the static `build/` and runs
-  standalone. Useful for testing the bundled-frontend path without the full `cargo tauri build` cycle.
+* **A plain `cargo build --release` does not embed `build/`.** Tauri embeds the frontend only when
+  the `tauri` crate has its `custom-protocol` feature, which the tauri CLI adds. Without it the
+  release binary loads `:1420` and shows a white screen. `build.rs` therefore refuses such a build
+  (before it overwrites `target/release/crispsorter.exe`) and also one whose `build/index.html` is
+  missing. Use `npm run build` plus `cargo build --release --features tauri/custom-protocol`, or
+  `npm run tauri build`. CLI-only release binaries set `CRISPSORTER_ALLOW_NO_FRONTEND=1`.
 
 `scripts/build.sh --release` does the static-frontend + release-binary combo in one shot.
 

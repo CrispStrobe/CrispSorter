@@ -138,8 +138,11 @@ if [ "$DO_BACKEND" = "1" ]; then
     echo "[build] cargo tauri build (.app + .dmg + …)"
     ( cd "$REPO_ROOT" && npm run tauri -- build )
   elif [ "$RELEASE" = "1" ]; then
-    echo "[build] cargo build --release --bin crispsorter"
-    ( cd "$SRC_TAURI" && cargo build --release --bin crispsorter )
+    # `tauri/custom-protocol` is what makes the binary embed build/ instead of
+    # loading the dev server; the tauri CLI adds it, plain cargo does not
+    # (build.rs refuses a release build without it).
+    echo "[build] cargo build --release --bin crispsorter --features tauri/custom-protocol"
+    ( cd "$SRC_TAURI" && cargo build --release --bin crispsorter --features tauri/custom-protocol )
   else
     echo "[build] cargo build --bin crispsorter"
     ( cd "$SRC_TAURI" && cargo build --bin crispsorter )

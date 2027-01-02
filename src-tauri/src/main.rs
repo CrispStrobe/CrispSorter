@@ -3,6 +3,14 @@
 
 use std::process::ExitCode;
 
+// Set by build.rs for a release build that would not embed the frontend (a
+// plain `cargo build --release`). Stops the build before the existing
+// executable is overwritten; build.rs prints the reason and the opt-out.
+#[cfg(all(crispsorter_no_embedded_frontend, not(test)))]
+compile_error!(
+    "this release binary would have no embedded frontend: build it with `npm run tauri build`,      or set CRISPSORTER_ALLOW_NO_FRONTEND=1 for a CLI-only binary (see the build-script warnings)"
+);
+
 fn main() -> ExitCode {
     // Release builds use `windows_subsystem = "windows"` which detaches from
     // any console. When the user launches the app from PowerShell / cmd they
@@ -34,6 +42,15 @@ fn main() -> ExitCode {
     // resolved while the process is still single-threaded.
     tauri_app_lib::model_cache::init_process();
     let args: Vec<String> = std::env::args().collect();
+    // Load the optional CUDA pack and pick CrispEmbed's device before anything
+    // initialises a model: the GUI, the CLI and the OCR worker child all start
+    // here. Commands that only print help/version skip the registry init.
+    let trivial = args.iter().skip(1).any(|a| {
+        matches!(a.as_str(), "version" | "--version" | "-V" | "help" | "--help" | "-h" | "completion" | "manpage")
+    });
+    if !trivial {
+        tauri_app_lib::gpu_runtime::activate_process();
+    }
     if args.get(1).map(String::as_str) == Some("--crispsorter-ocr-worker") {
         if args.len() != 4 {
             eprintln!("OCR worker requires request and response paths");

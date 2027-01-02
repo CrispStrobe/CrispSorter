@@ -56,6 +56,78 @@ fn main() {
 
     tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows_attributes()))
         .expect("failed to run tauri-build");
+
+    check_embedded_frontend(&target_os);
+}
+
+/// Opt-out for release builds that knowingly ship no window: CLI-only
+/// benchmark binaries and the like.
+const ALLOW_NO_FRONTEND: &str = "CRISPSORTER_ALLOW_NO_FRONTEND";
+
+/// Refuses a release build of the desktop binary that would not embed the
+/// frontend.
+///
+/// Tauri embeds `frontendDist` only when the `tauri` crate is built with its
+/// `custom-protocol` feature, which the tauri CLI adds (`tauri build`). A plain
+/// `cargo build --release` leaves it off, so the binary loads `devUrl`
+/// (`http://localhost:1420`) and shows a blank window, and it silently
+/// replaces `target/release/crispsorter.exe`. The same happens with the
+/// feature on when `frontendDist` holds no `index.html` (frontend not built).
+///
+/// Debug builds are left alone: `cargo run` against `npm run dev` is the
+/// normal development loop. `tauri dev --release` is recognised by the
+/// `TAURI_ENV_PLATFORM` variable the tauri CLI exports to cargo.
+///
+/// The check sets a cfg that `main.rs` turns into a `compile_error!`, so it
+/// stops the binary before it is linked (the old executable stays in place)
+/// while `cargo test --release --lib`, which never compiles `main.rs`, still
+/// builds.
+fn check_embedded_frontend(target_os: &str) {
+    println!("cargo:rustc-check-cfg=cfg(crispsorter_no_embedded_frontend)");
+    println!("cargo:rerun-if-env-changed={ALLOW_NO_FRONTEND}");
+    println!("cargo:rerun-if-env-changed=TAURI_ENV_PLATFORM");
+    if target_os == "android" || target_os == "ios" {
+        return;
+    }
+    if env::var("PROFILE").as_deref() != Ok("release") {
+        return;
+    }
+    if env::var(ALLOW_NO_FRONTEND).is_ok_and(|v| v == "1") {
+        println!(
+            "cargo:warning=release build without an embedded frontend ({ALLOW_NO_FRONTEND}=1): the app window will be blank"
+        );
+        return;
+    }
+    let problem = if tauri_build::is_dev() {
+        if env::var_os("TAURI_ENV_PLATFORM").is_some() {
+            return;
+        }
+        "the tauri crate is built without its `custom-protocol` feature, so the app would load the          dev server URL instead of an embedded frontend"
+            .to_string()
+    } else {
+        let index = frontend_dist().join("index.html");
+        println!("cargo:rerun-if-changed={}", index.display());
+        if index.is_file() {
+            return;
+        }
+        format!("{} is missing (run `npm run build` first)", index.display())
+    };
+    println!("cargo:warning=release build of crispsorter refused: {problem}.");
+    println!(
+        "cargo:warning=build the app with `npm run tauri build` (or `npm run build` and then cargo with `--features tauri/custom-protocol`); for a CLI-only binary set {ALLOW_NO_FRONTEND}=1."
+    );
+    println!("cargo:rustc-cfg=crispsorter_no_embedded_frontend");
+}
+
+/// `build.frontendDist` from `tauri.conf.json`, resolved against `src-tauri/`.
+fn frontend_dist() -> std::path::PathBuf {
+    let manifest_dir = std::path::PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let dist = std::fs::read_to_string(manifest_dir.join("tauri.conf.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|conf| conf["build"]["frontendDist"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "../build".to_owned());
+    manifest_dir.join(dist)
 }
 
 /// The Common Controls v6 manifest (Tauri's default app manifest), embedded by
