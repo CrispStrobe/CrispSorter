@@ -111,7 +111,14 @@ pub mod page_source;
 pub mod pdf;
 pub mod pptx;
 pub mod text;
+pub mod text_encoding;
 pub mod text_lid;
+// Publishing and mail formats: InDesign, PostScript, Outlook.
+pub mod eps;
+pub mod idml;
+pub mod indd;
+pub mod msg;
+pub mod xmp;
 
 /// One file's extracted text + structural breadcrumbs.
 #[derive(Debug, Clone, Default)]
@@ -252,8 +259,46 @@ pub fn supported(ext: &str) -> bool {
             | "rb" | "php" | "lua" | "r"
             | "sh" | "bash" | "zsh" | "fish"
             | "sql" | "graphql"
-    )
+            // Subtitles (plain text with timestamps)
+            | "srt" | "vtt"
+    ) || publishing_ext(&lower)
 }
+
+/// Publishing and mail formats with native readers: Outlook messages,
+/// InDesign packages and binaries (metadata + preview), PostScript.
+pub const PUBLISHING_EXTS: &[&str] = &["msg", "idml", "indd", "indt", "eps", "epsf", "epsi", "ps"];
+
+pub fn publishing_ext(ext: &str) -> bool {
+    PUBLISHING_EXTS.contains(&ext.to_ascii_lowercase().as_str())
+}
+
+/// OCR an embedded preview image (InDesign thumbnail, EPS TIFF preview)
+/// through the regular image path, so it honours the same engine, image
+/// level and master switch as a standalone image. Small previews are
+/// upscaled first; recognisers are trained on text far larger than a
+/// 300-pixel thumbnail renders it.
+fn ocr_preview_image(bytes: &[u8], _ext: &'static str, opts: &ExtractOptions) -> Result<String> {
+    const MAX_PREVIEW_PIXELS: u64 = 40_000_000;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
+        .context("Identify embedded preview image")?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(20_000);
+    limits.max_image_height = Some(20_000);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().context("Decode embedded preview image")?;
+    anyhow::ensure!(u64::from(image.width()) * u64::from(image.height()) <= MAX_PREVIEW_PIXELS, "Embedded preview exceeds the pixel limit");
+    let long_side = image.width().max(image.height()).max(1);
+    let image = if long_side < 1600 {
+        let scale = (1600 / long_side).clamp(1, 4);
+        image.resize(image.width() * scale, image.height() * scale, image::imageops::FilterType::CatmullRom)
+    } else { image };
+    let file = tempfile::Builder::new().prefix("crisp-preview-").suffix(".png").tempfile()?;
+    image.save_with_format(file.path(), image::ImageFormat::Png).context("Write embedded preview for OCR")?;
+    let document = extract_text_from_path_with_opts(file.path(), opts.clone())?;
+    Ok(document.full_text)
+}
+
 
 /// Compatibility OCR tier selection, superseded by an explicit engine.
 ///
@@ -1303,6 +1348,8 @@ fn uses_plain_text_arm(ext: &str) -> bool {
     supported(ext)
         && !matches!(ext, "pdf" | "html" | "htm" | "docx" | "dotx" | "dotm" | "epub" | "pptx")
         && container::kind_for_extension(ext).is_none()
+        && !publishing_ext(ext)
+        && !legacy_doc_js::handles_ext(ext)
         && !anydoc_conv::ANYDOC_ONLY_EXTS.contains(&ext)
         && !OCR_IMAGE_EXTS.contains(&ext)
         && !audio::AUDIO_EXTS.contains(&ext)
@@ -1329,18 +1376,19 @@ fn stream_pdf_ocr(
     path: &Path,
     opts: &ExtractOptions,
     log: &OperationLog,
-    native_pages: Option<&[String]>,
+    // Each page's native text, and whether OCR replaces it.
+    native_pages: Option<(&[String], &[bool])>,
 ) -> Result<Vec<String>> {
     let mut parts = Vec::new();
-    let mut expected = native_pages.map(|pages| pages.len());
+    let mut expected = native_pages.map(|(pages, _)| pages.len());
     page_source::stream_pages(path, "pdf", |page| {
         let total = page.total.context("PDF stream did not report page count")?;
         if expected.is_none() { expected = Some(total); }
         anyhow::ensure!(expected == Some(total) && page.index == parts.len() && page.index < total,
             "PDF text and rendered page counts or order disagree; no partial OCR result was accepted");
-        if let Some(text) = native_pages.and_then(|pages| pages.get(page.index)) {
-            if !pdf::page_needs_ocr(text, opts.ocr_pdf_min_chars) {
-                parts.push(text.clone());
+        if let Some((texts, needs_ocr)) = native_pages {
+            if !needs_ocr[page.index] {
+                parts.push(texts[page.index].clone());
                 return Ok(());
             }
         }
@@ -1414,20 +1462,32 @@ fn extract_text_from_path_with_opts_inner(
                 None => pdf::extract_with_pages(path),
             }?;
             doc.ext = ext.clone();
-            for (index,text) in page_text.iter().enumerate() {
+            // With OCR on, pdf-inspector's page classification decides which
+            // pages to recognise; the character threshold is the fallback.
+            let plan = if opts.try_ocr {
+                let read;
+                let bytes = match source_bytes {
+                    Some(bytes) => Some(bytes),
+                    None => { read = std::fs::read(path).ok(); read.as_deref() }
+                };
+                pdf::ocr_page_plan(bytes, &page_text, opts.ocr_pdf_min_chars)
+            } else {
+                pdf::OcrPagePlan { needs_ocr: vec![false; page_text.len()], basis: "disabled", reasons: vec![Vec::new(); page_text.len()] }
+            };
+            for index in 0..page_text.len() {
                 log.step("page_decision", json!({"page":index+1,"pages":page_text.len(),
-                    "mode":if opts.try_ocr && pdf::page_needs_ocr(text,opts.ocr_pdf_min_chars) {"ocr"} else {"native_text"}}));
+                    "mode":if plan.needs_ocr[index] {"ocr"} else {"native_text"},"basis":plan.basis,"reasons":plan.reasons[index]}));
             }
-            if opts.try_ocr && page_text.iter().any(|text| pdf::page_needs_ocr(text, opts.ocr_pdf_min_chars)) {
+            if plan.needs_ocr.iter().any(|needs| *needs) {
                 log.step("rendering_pages", json!({"kind":"pdf","pages":page_text.len()}));
                 let pages = if stream_pages {
-                    stream_pdf_ocr(path, &opts, log, Some(&page_text))?
+                    stream_pdf_ocr(path, &opts, log, Some((&page_text, &plan.needs_ocr)))?
                 } else {
                     let images = page_source::rasterize_pdf(path)
                         .context("Render PDF pages for the selected OCR engine")?;
                     anyhow::ensure!(images.len() == page_text.len(),
                         "PDF text and rendered page counts disagree; no partial OCR result was accepted");
-                    pdf::merge_ocr_pages(&page_text, opts.ocr_pdf_min_chars, |index| {
+                    pdf::merge_planned_ocr_pages(&page_text, &plan.needs_ocr, |index| {
                         log.step("recognizing_page", json!({"page":index+1,"pages":page_text.len()}));
                         ocr_image_page_numbered(&images.paths()[index], &opts, Some(index + 1)).map(|document| document.full_text)
                     })?
@@ -1436,6 +1496,17 @@ fn extract_text_from_path_with_opts_inner(
             }
             Ok(doc)
             }
+        }
+        "idml" => idml::extract(path).map(|mut doc| { doc.ext = ext.clone(); doc }),
+        "indd" | "indt" => {
+            let ocr = |bytes: &[u8], kind: &'static str| ocr_preview_image(bytes, kind, &opts);
+            let preview: Option<indd::PreviewOcr<'_>> = opts.try_ocr.then_some(&ocr);
+            indd::extract(path, preview).map(|mut doc| { doc.ext = ext.clone(); doc })
+        }
+        e if eps::EPS_EXTS.contains(&e) => {
+            let ocr = |bytes: &[u8], kind: &'static str| ocr_preview_image(bytes, kind, &opts);
+            let preview: Option<indd::PreviewOcr<'_>> = opts.try_ocr.then_some(&ocr);
+            eps::extract(path, preview).map(|mut doc| { doc.ext = ext.clone(); doc })
         }
         "html" | "htm" => match source_bytes {
             Some(bytes) => html::extract_bytes(bytes),
@@ -2076,6 +2147,10 @@ mod tests {
         for path in [&deck, &archive, &dir.path().join("book.epub")] {
             assert!(extracts_from_source_bytes(path, &opts), "{}", path.display());
         }
+        // Their readers open the path themselves, so bytes would be read for nothing.
+        for name in ["layout.idml", "layout.indd", "figure.eps", "old.doc", "old.wpd"] {
+            assert!(!extracts_from_source_bytes(Path::new(name), &opts), "{name}");
+        }
         for path in [deck, archive] {
             let expected = extract_text_from_path_with_opts(&path, opts.clone()).unwrap();
             let bytes = std::fs::read(&path).unwrap();
@@ -2444,6 +2519,31 @@ mod tests {
             err.to_string().contains("skipped at L1"),
             "error must reference L1: {err}"
         );
+    }
+
+    #[test]
+    fn publishing_and_mail_formats_dispatch_to_their_readers() {
+        for ext in ["msg", "idml", "indd", "indt", "eps", "ps", "srt", "MSG"] { assert!(supported(ext), "{ext}"); }
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, bytes: &[u8]| { let path = dir.path().join(name); std::fs::write(&path, bytes).unwrap(); path };
+        let opts = || ExtractOptions::default();
+        let idml = write("heft.IDML", &idml::synthetic_idml(&[("a", "<Content>Programmheft Herbst</Content>")], &["a"], None));
+        let doc = extract_text_from_path_with_opts(&idml, opts()).unwrap();
+        assert_eq!(doc.ext, "idml");
+        assert!(doc.full_text.contains("Programmheft Herbst"));
+        let eps = write("poster.eps", &eps::synthetic_eps(None));
+        let doc = extract_text_from_path_with_opts(&eps, opts()).unwrap();
+        assert!(doc.full_text.contains("Sommerfest im Park"));
+        let indd = write("flyer.indd", &indd::synthetic_indd("Flyer", None));
+        let doc = extract_text_from_path_with_opts(&indd, opts()).unwrap();
+        assert_eq!(doc.ext, "indd");
+        assert!(doc.tags.contains(&"extraction:metadata-only".into()));
+        let msg = write("mail.msg", &msg::fixtures::message(msg::fixtures::Options { body: Some("Siehe Anhang."), html: None, rtf: None, attachments: true }));
+        let doc = extract_text_from_path_with_opts(&msg, opts()).unwrap();
+        assert_eq!(doc.ext, "msg");
+        assert_eq!(doc.members.len(), 2);
+        let txt = write("legacy.txt", b"Gr\xfc\xdfe aus K\xf6ln");
+        assert_eq!(extract_text_from_path_with_opts(&txt, opts()).unwrap().full_text, "Grüße aus Köln");
     }
 
     #[test]

@@ -76,6 +76,15 @@ rquickjs         = { version = "0.15", optional = true }
 html2text        = "0.16.7"
 scraper          = { version = "=0.25.0", default-features = false }
 encoding_rs      = "=0.8.35"
+# Statistical charset detection for plain text without a BOM or declaration
+# (Windows-1252, ISO-8859-x, Shift_JIS, …). Apache-2.0 OR MIT.
+chardetng        = "1.0"
+# Compound File Binary reader for Outlook `.msg` messages. Already in the
+# graph through anydoc; MIT/Apache-2.0.
+cfb              = "0.14"
+# Per-page PDF classification (scanned / text / broken encoding) for the OCR
+# page decision. Ships with anydoc anyway, so it rides on that feature. MIT.
+pdf-inspector    = { version = "1.27", optional = true, default-features = false }
 # Bounded MIME parsing and checked, lazy decoding (requires Rust 1.98+).
 mail-parser      = { version = "=1.0.1", features = ["full_encoding"] }
 futures          = "0.3"
@@ -366,7 +375,7 @@ desktop-mas = ["desktop"]
 # .dotx/.odt converted (23/25 .doc; the two failures were a WordPerfect and a
 # Word for DOS file named .doc), with 100% word recall against the reference
 # legacy DOC parser where both produced text and text for 9 files it rejects.
-anydoc = ["dep:anydoc"]
+anydoc = ["dep:anydoc", "dep:pdf-inspector"]
 # Legacy word-processing text (Word 97-2003 .doc/.dot, Word for DOS, Windows
 # Write, Word for Windows 1.x/2.x, WordPerfect 5.x) through the vendored
 # legacy-doc-parser.js bundle (MPL-2.0) in an embedded QuickJS runtime.

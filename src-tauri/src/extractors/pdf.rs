@@ -115,14 +115,113 @@ pub fn page_needs_ocr(text: &str, min_chars: usize) -> bool {
 pub(crate) fn merge_ocr_pages(
     pages: &[String],
     min_chars: usize,
+    recognize: impl FnMut(usize) -> Result<String>,
+) -> Result<Vec<String>> {
+    let needs: Vec<bool> = pages.iter().map(|text| page_needs_ocr(text, min_chars)).collect();
+    merge_planned_ocr_pages(pages, &needs, recognize)
+}
+
+/// [`merge_ocr_pages`] with an explicit per-page decision (see [`ocr_page_plan`]).
+pub(crate) fn merge_planned_ocr_pages(
+    pages: &[String],
+    needs_ocr: &[bool],
     mut recognize: impl FnMut(usize) -> Result<String>,
 ) -> Result<Vec<String>> {
     use anyhow::Context;
     pages.iter().enumerate().map(|(index, text)| {
-        if page_needs_ocr(text, min_chars) {
+        if needs_ocr.get(index).copied().unwrap_or(false) {
             recognize(index).with_context(|| format!("OCR failed on PDF page {}/{}", index + 1, pages.len()))
         } else { Ok(text.clone()) }
     }).collect()
+}
+
+/// Per-page OCR decision for a PDF whose native text is already extracted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OcrPagePlan {
+    pub needs_ocr: Vec<bool>,
+    /// `inspector` when pdf-inspector classified every page, else `threshold`.
+    pub basis: &'static str,
+    /// pdf-inspector's reason codes per page (empty under `threshold`).
+    pub reasons: Vec<Vec<String>>,
+}
+
+/// Reasons that mean the page's text layer cannot be trusted or is absent.
+const OCR_REASONS: &[&str] = &["scanned", "no_text", "vector_text", "suspected_garbled_text", "unspecified"];
+
+/// Decide which pages to OCR. pdf-inspector inspects each page's content
+/// stream (image-only pages, text drawn as outlines, broken font encodings)
+/// instead of counting extracted characters, so a short but genuine text
+/// page is not re-recognised and a page whose text decodes to garbage is.
+/// An invisible text layer over a scan (an earlier OCR pass) is re-read only
+/// when the character threshold also says its text is deficient. Without
+/// pdf-inspector, or when it cannot read the file or disagrees about the
+/// page count, the character threshold decides as before.
+pub(crate) fn ocr_page_plan(bytes: Option<&[u8]>, pages: &[String], min_chars: usize) -> OcrPagePlan {
+    let threshold = || OcrPagePlan {
+        needs_ocr: pages.iter().map(|text| page_needs_ocr(text, min_chars)).collect(),
+        basis: "threshold",
+        reasons: vec![Vec::new(); pages.len()],
+    };
+    if min_chars == usize::MAX {
+        return threshold();
+    }
+    let Some(reasons) = bytes.and_then(|bytes| inspector_reasons(bytes, pages.len())) else { return threshold() };
+    let needs_ocr = pages.iter().zip(&reasons).map(|(text, reasons)| {
+        if reasons.iter().any(|reason| OCR_REASONS.contains(&reason.as_str())) {
+            true
+        } else if !reasons.is_empty() {
+            page_needs_ocr(text, min_chars)
+        } else {
+            // A page pdf-inspector reads as text but that produced nothing
+            // natively still deserves a recognition pass.
+            page_needs_ocr(text, 1)
+        }
+    }).collect();
+    OcrPagePlan { needs_ocr, basis: "inspector", reasons }
+}
+
+/// PDFs larger than this keep the threshold policy rather than parse twice.
+#[cfg(feature = "anydoc")]
+const MAX_INSPECTOR_BYTES: usize = 512 * 1024 * 1024;
+
+#[cfg(feature = "anydoc")]
+fn inspector_reasons(bytes: &[u8], page_count: usize) -> Option<Vec<Vec<String>>> {
+    if bytes.len() > MAX_INSPECTOR_BYTES || page_count == 0 {
+        return None;
+    }
+    // Every page, and no whole-document "text-based" shortcut: pdf-inspector
+    // lists no per-page OCR candidates for a document it classifies as
+    // text-based, which would hide the scanned pages of a mostly digital PDF.
+    // Above 1.0 the ratio never matches, so any document with images goes
+    // through the per-page analysis (one without images stays text-based).
+    let config = pdf_inspector::DetectionConfig {
+        strategy: pdf_inspector::ScanStrategy::Full,
+        text_page_ratio_threshold: 1.01,
+        ..Default::default()
+    };
+    let result = std::panic::catch_unwind(|| pdf_inspector::detect_pdf_type_mem_with_config(bytes, config))
+        .ok()?
+        .ok()?;
+    if result.page_count as usize != page_count {
+        return None;
+    }
+    let mut reasons = vec![Vec::new(); page_count];
+    for page in &result.pages_needing_ocr {
+        if let Some(slot) = (*page as usize).checked_sub(1).and_then(|index| reasons.get_mut(index)) {
+            if slot.is_empty() { slot.push("unspecified".to_owned()); }
+        }
+    }
+    for (page, page_reasons) in result.ocr_reasons_by_page {
+        if let Some(slot) = (page as usize).checked_sub(1).and_then(|index| reasons.get_mut(index)) {
+            *slot = page_reasons;
+        }
+    }
+    Some(reasons)
+}
+
+#[cfg(not(feature = "anydoc"))]
+fn inspector_reasons(_bytes: &[u8], _page_count: usize) -> Option<Vec<Vec<String>>> {
+    None
 }
 
 /// Best-effort lift of a source URL from a PDF's metadata.  Tries
@@ -252,6 +351,65 @@ mod tests {
         assert_eq!(output[0], source[0]);
         assert_eq!(output[1], "Recognized scan on page two.");
         assert_eq!(output[2], source[2]);
+    }
+
+    /// Three pages: short genuine text, an image-only scan, long text.
+    fn short_scan_long_pdf() -> Vec<u8> {
+        use lopdf::{dictionary, Document, Object, Stream};
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font = doc.add_object(dictionary! {"Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Helvetica"});
+        let image = doc.add_object(Stream::new(dictionary! {"Type"=>"XObject", "Subtype"=>"Image", "Width"=>600, "Height"=>800,
+            "ColorSpace"=>"DeviceGray", "BitsPerComponent"=>8}, vec![200u8; 600 * 800]));
+        let text_resources = doc.add_object(dictionary! {"Font"=>dictionary! {"F1"=>font}});
+        let image_resources = doc.add_object(dictionary! {"XObject"=>dictionary! {"Im1"=>image}});
+        let long = "A long digital page with plenty of searchable characters well above any threshold.";
+        let contents = [
+            "BT /F1 12 Tf 72 700 Td (Kurz) Tj 0 -14 Td (Notiz) Tj 0 -14 Td (Ende) Tj ET".to_owned(),
+            "q 612 0 0 792 0 0 cm /Im1 Do Q".to_owned(),
+            format!("BT /F1 12 Tf 72 700 Td ({long}) Tj 0 -14 Td ({long}) Tj 0 -14 Td ({long}) Tj ET"),
+        ];
+        let mut pages = Vec::new();
+        for (index, content) in contents.into_iter().enumerate() {
+            let resources = if index == 1 { image_resources } else { text_resources };
+            let content = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+            let page = doc.add_object(dictionary! {"Type"=>"Page", "Parent"=>pages_id,
+                "MediaBox"=>vec![0.into(),0.into(),612.into(),792.into()], "Resources"=>resources, "Contents"=>content});
+            pages.push(Object::Reference(page));
+        }
+        doc.objects.insert(pages_id, Object::Dictionary(dictionary! {"Type"=>"Pages", "Count"=>3, "Kids"=>pages}));
+        let catalog = doc.add_object(dictionary! {"Type"=>"Catalog", "Pages"=>pages_id});
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn ocr_plan_falls_back_to_the_threshold_without_inspection() {
+        let pages = vec!["Kurz Notiz Ende".to_owned(), String::new(), "x".repeat(80)];
+        let plan = ocr_page_plan(None, &pages, 50);
+        assert_eq!((plan.basis, plan.needs_ocr.as_slice()), ("threshold", &[true, true, false][..]));
+        let garbage = ocr_page_plan(Some(b"not a pdf"), &pages, 50);
+        assert_eq!(garbage.basis, "threshold");
+        // Forced OCR is never second-guessed.
+        assert_eq!(ocr_page_plan(Some(&short_scan_long_pdf()), &pages, usize::MAX).needs_ocr, vec![true; 3]);
+        let mut calls = Vec::new();
+        merge_planned_ocr_pages(&pages, &[false, true, false], |index| { calls.push(index); Ok("scan".into()) }).unwrap();
+        assert_eq!(calls, vec![1]);
+    }
+
+    #[cfg(feature = "anydoc")]
+    #[test]
+    fn ocr_plan_uses_page_classification_instead_of_character_counts() {
+        let bytes = short_scan_long_pdf();
+        let pages = vec!["Kurz Notiz Ende".to_owned(), String::new(), "x".repeat(200)];
+        let plan = ocr_page_plan(Some(&bytes), &pages, 50);
+        assert_eq!(plan.basis, "inspector", "{plan:?}");
+        assert_eq!(plan.needs_ocr, vec![false, true, false], "{plan:?}");
+        assert!(!plan.reasons[1].is_empty());
+        // A page count mismatch keeps the old policy.
+        assert_eq!(ocr_page_plan(Some(&bytes), &pages[..2], 50).basis, "threshold");
     }
 
     #[test]
