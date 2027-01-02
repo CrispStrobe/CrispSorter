@@ -38,6 +38,8 @@ use super::fts_query::{fold_accents, simple_tokenize, text_analyzer, translate, 
 use super::schema::SearchFilters;
 
 const WRITER_HEAP_MB: usize = 50;
+const INGEST_WRITER_THREADS: usize = 2;
+const INGEST_WRITER_HEAP_MB: usize = 128;
 
 /// Tokenizer used for `title`/`headings`/`body`. Mirrors the query-side
 /// `fold_accents` so a query for `München` matches an indexed `München` and
@@ -286,6 +288,14 @@ impl FtsIndex {
 
     pub fn writer(&self) -> Result<IndexWriter> {
         Ok(self.index.writer(WRITER_HEAP_MB * 1_024 * 1_024)?)
+    }
+
+    /// The journaled write paths' writer: a fixed thread count, so each
+    /// commit publishes at most that many new segments, and a heap large
+    /// enough that a 16 MiB text batch never flushes mid-batch. The ingest
+    /// writer task keeps one for a whole lease session.
+    pub fn ingest_writer(&self) -> Result<IndexWriter> {
+        Ok(self.index.writer_with_num_threads(INGEST_WRITER_THREADS, INGEST_WRITER_HEAP_MB * 1_024 * 1_024)?)
     }
 
     /// Total number of documents (across all segments) in the Tantivy index.

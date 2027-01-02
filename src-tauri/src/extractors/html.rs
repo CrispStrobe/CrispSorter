@@ -12,8 +12,16 @@ const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HTML_NODES: usize = 500_000;
 
 pub fn extract(path: &Path) -> Result<ExtractedDocument> {
-    let bytes = read_bounded(path, MAX_HTML_BYTES)?;
-    let raw = decode_html(&bytes);
+    extract_bytes(&read_bounded(path, MAX_HTML_BYTES)?)
+}
+
+/// [`extract`] over bytes the caller already read, with the same size limit.
+pub fn extract_bytes(bytes: &[u8]) -> Result<ExtractedDocument> {
+    ensure!(
+        bytes.len() <= MAX_HTML_BYTES,
+        "Source exceeds extraction limit ({MAX_HTML_BYTES} bytes)"
+    );
+    let raw = decode_html(bytes);
     let document = parse_bounded(&raw)?;
     let body = document
         .select(&selector("body"))

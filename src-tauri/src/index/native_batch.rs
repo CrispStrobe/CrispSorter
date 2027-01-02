@@ -6,7 +6,8 @@
 //! command does the same work in Rust: several files are fingerprinted and
 //! extracted concurrently with the native extractors (PDFium for PDFs), and
 //! every ready document is committed through the verified batch writer,
-//! which re-checks each source fingerprint under its lease.
+//! which proves each source unchanged under its lease. Each file is read
+//! once: the same bytes are fingerprinted and extracted (see `source_read`).
 //!
 //! Only formats with a native text extractor are handled, and OCR is never
 //! attempted here. A file whose native extraction fails or yields no text is
@@ -15,7 +16,7 @@
 //! exactly (plain path location, owner `local`, SHA-256 source hash), so
 //! switching paths never duplicates an indexed document.
 
-use super::ingest::{IngestPipeline, RawDocument};
+use super::ingest::{IngestPipeline, RawDocument, SourceReceipt};
 use crate::AppState;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -25,8 +26,6 @@ use tauri::State;
 
 /// Formats whose native extractor needs neither OCR nor the webview.
 const NATIVE_EXTENSIONS: &[&str] = &["pdf", "docx", "epub", "txt", "md", "markdown", "html", "htm"];
-/// PDFs up to this size are read once and shared between hashing and parsing.
-const SHARED_PDF_BYTES: u64 = 64 * 1024 * 1024;
 /// Extracted text per commit, matching the CLI's batched writer.
 const COMMIT_TEXT_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_PREPARE_JOBS: usize = 4;
@@ -115,12 +114,11 @@ fn count_js_word_matches(sample: &[char], words: &[&str]) -> usize {
 }
 
 enum Prepared {
-    Ready(Box<RawDocument>, PathBuf),
+    Ready(Box<RawDocument>, SourceReceipt),
     Fallback(String),
 }
 
 fn prepare(path: &Path) -> Prepared {
-    use sha2::{Digest, Sha256};
     let Some(ext) = native_extension(path) else { return Prepared::Fallback("No native extractor for this format".into()); };
     if !path.is_absolute() { return Prepared::Fallback("Native indexing requires an absolute local path".into()); }
     let metadata = match std::fs::metadata(path) {
@@ -130,15 +128,18 @@ fn prepare(path: &Path) -> Prepared {
     };
     if metadata.len() == 0 { return Prepared::Fallback("File is empty".into()); }
     let options = crate::extractors::ExtractOptions::default();
-    let shared = (ext == "pdf" && metadata.len() <= SHARED_PDF_BYTES).then(|| std::fs::read(path));
-    let (source_hash, extracted) = match shared {
-        Some(Ok(bytes)) => (hex::encode(Sha256::digest(&bytes)), crate::extractors::extract_pdf_from_bytes(path, options, &bytes)),
-        Some(Err(error)) => return Prepared::Fallback(format!("Reading {}: {error}", path.display())),
-        None => match super::ingest::hash_local_source(path) {
-            Ok(hash) => (hash, crate::extractors::extract_text_from_path_with_opts(path, options)),
-            Err(error) => return Prepared::Fallback(format!("Reading {}: {error}", path.display())),
-        },
+    // One read: these bytes are fingerprinted and, for formats that can, extracted.
+    let keep = if crate::extractors::extracts_from_source_bytes(path, &options) { super::source_read::SHARED_READ_BYTES } else { 0 };
+    let mut read = match super::source_read::read_source(path, keep) {
+        Ok(read) => read,
+        Err(error) => return Prepared::Fallback(format!("Reading {}: {error}", path.display())),
     };
+    let extracted = match read.bytes.take() {
+        Some(bytes) => crate::extractors::extract_from_source_bytes(path, options, &bytes),
+        None => crate::extractors::extract_text_from_path_with_opts(path, options),
+    };
+    let receipt = SourceReceipt::from_read(path.to_path_buf(), &read);
+    let source_hash = read.sha256;
     let extracted = match extracted {
         Ok(extracted) => extracted,
         Err(error) => return Prepared::Fallback(format!("Native extraction failed: {error:#}")),
@@ -173,14 +174,14 @@ fn prepare(path: &Path) -> Prepared {
         url: extracted.source_url,
         ..Default::default()
     };
-    Prepared::Ready(Box::new(raw), path.to_path_buf())
+    Prepared::Ready(Box::new(raw), receipt)
 }
 
 /// Commit ready documents in text-bounded batches; a failed batch is retried
 /// document by document so one bad source cannot fail its neighbours.
-async fn commit(pipeline: &IngestPipeline, ready: Vec<(i64, RawDocument, PathBuf)>) -> Vec<NativeIngestOutcome> {
+async fn commit(pipeline: &IngestPipeline, ready: Vec<(i64, RawDocument, SourceReceipt)>) -> Vec<NativeIngestOutcome> {
     let mut outcomes = Vec::with_capacity(ready.len());
-    let mut batch: Vec<(i64, RawDocument, PathBuf)> = Vec::new();
+    let mut batch: Vec<(i64, RawDocument, SourceReceipt)> = Vec::new();
     let mut bytes = 0usize;
     for item in ready {
         let size = item.1.full_text.len() + item.1.full_text_md.len();
@@ -195,11 +196,11 @@ async fn commit(pipeline: &IngestPipeline, ready: Vec<(i64, RawDocument, PathBuf
     outcomes
 }
 
-async fn commit_batch(pipeline: &IngestPipeline, batch: Vec<(i64, RawDocument, PathBuf)>) -> Vec<NativeIngestOutcome> {
+async fn commit_batch(pipeline: &IngestPipeline, batch: Vec<(i64, RawDocument, SourceReceipt)>) -> Vec<NativeIngestOutcome> {
     if batch.len() > 1 {
         let raws = batch.iter().map(|(_, raw, _)| raw.clone()).collect();
-        let sources = batch.iter().map(|(_, raw, path)| (path.clone(), raw.source_hash.clone())).collect();
-        match pipeline.ingest_documents_batch_verified(raws, sources).await {
+        let receipts = batch.iter().map(|(_, _, receipt)| receipt.clone()).collect();
+        match pipeline.ingest_documents_batch_read(raws, receipts).await {
             Ok(stats) if stats.doc_ids.len() == batch.len() => {
                 // The writer reports the batch total; attribute it evenly for display.
                 let share = stats.chunk_count / batch.len();
@@ -212,8 +213,8 @@ async fn commit_batch(pipeline: &IngestPipeline, batch: Vec<(i64, RawDocument, P
         }
     }
     let mut outcomes = Vec::with_capacity(batch.len());
-    for (row_id, raw, path) in batch {
-        outcomes.push(match pipeline.ingest_verified_document(raw, path).await {
+    for (row_id, raw, receipt) in batch {
+        outcomes.push(match pipeline.ingest_read_document(raw, receipt).await {
             Ok(stats) => NativeIngestOutcome::indexed(row_id, stats.doc_ids.into_iter().next(), stats.chunk_count),
             Err(error) => NativeIngestOutcome::error(row_id, error.to_string()),
         });
@@ -236,7 +237,7 @@ pub async fn ingest_native(pipeline: Arc<IngestPipeline>, files: Vec<NativeInges
     let mut ready = Vec::new();
     for (row_id, result) in prepared {
         match result {
-            Ok(Prepared::Ready(raw, path)) => ready.push((row_id, *raw, path)),
+            Ok(Prepared::Ready(raw, receipt)) => ready.push((row_id, *raw, receipt)),
             Ok(Prepared::Fallback(reason)) => outcomes.push(NativeIngestOutcome::fallback(row_id, reason)),
             // A panic inside a native parser must not take the batch down; the
             // previous extraction path still gets its chance with this file.
@@ -310,8 +311,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("note.txt");
         std::fs::write(&path, "The quick brown fox and the lazy dog.").unwrap();
-        let Prepared::Ready(raw, source) = prepare(&path) else { panic!("text file should be prepared natively") };
-        assert_eq!(source, path);
+        let Prepared::Ready(raw, receipt) = prepare(&path) else { panic!("text file should be prepared natively") };
+        assert_eq!(receipt.path(), path.as_path());
         assert_eq!(raw.location_uri, path.to_string_lossy());
         assert_eq!(raw.owner_id, "local");
         assert_eq!(raw.ext, "txt");

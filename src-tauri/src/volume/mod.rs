@@ -432,7 +432,27 @@ mod windows {
 
     pub fn volume_id_for_path(path: &Path) -> Option<String> {
         let drive = drive_letter_for(path)?;
-        wmic_serial(&drive)
+        cached_serial(&drive)
+    }
+
+    /// Indexing asks once per file; spawning `wmic` each time costs far more
+    /// than the read itself. A drive's answer is reused briefly, short
+    /// enough that swapping removable media is still noticed.
+    fn cached_serial(drive: &str) -> Option<String> {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+        const FRESH_FOR: Duration = Duration::from_secs(10);
+        static CACHE: OnceLock<Mutex<HashMap<String, (Instant, Option<String>)>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(Default::default);
+        if let Some((at, serial)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(drive) {
+            if at.elapsed() < FRESH_FOR {
+                return serial.clone();
+            }
+        }
+        let serial = wmic_serial(drive);
+        cache.lock().unwrap_or_else(|e| e.into_inner()).insert(drive.to_owned(), (Instant::now(), serial.clone()));
+        serial
     }
 
     pub fn list_mounted_volumes() -> Vec<MountedVolume> {

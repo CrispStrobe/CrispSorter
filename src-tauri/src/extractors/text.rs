@@ -23,7 +23,13 @@ pub fn extract(path: &Path) -> Result<ExtractedDocument> {
     // produces a best-effort string instead of an error.
     let bytes = std::fs::read(path)
         .with_context(|| format!("reading {}", path.display()))?;
-    let full_text = String::from_utf8_lossy(&bytes).into_owned();
+    extract_bytes(path, &bytes)
+}
+
+/// [`extract`] over bytes the caller already read; `path` supplies the
+/// extension only.
+pub fn extract_bytes(path: &Path, bytes: &[u8]) -> Result<ExtractedDocument> {
+    let full_text = String::from_utf8_lossy(bytes).into_owned();
 
     // Markdown ATX headings — only fire on .md/.markdown to avoid
     // false-positive `#` lines in source code or YAML.
