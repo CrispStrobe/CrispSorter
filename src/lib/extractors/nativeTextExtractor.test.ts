@@ -39,7 +39,7 @@ describe('direct native mail and presentation extraction', () => {
     });
 
     it('reads Office formats natively from their path, never in the webview', async () => {
-        for (const extension of ['doc', 'dot', 'dotx', 'xls', 'xlsx', 'ppt', 'odt', 'odp', 'rtf']) {
+        for (const extension of ['doc', 'dot', 'dotx', 'xls', 'xlsx', 'ppt', 'odt', 'odp', 'rtf', 'wpd', 'wp5', 'wri']) {
             expect(MULTIMODAL_EXTENSIONS).toContain(extension);
             expect(usesNativePathExtraction(`source.${extension.toUpperCase()}`)).toBe(true);
             const file = new File(['source bytes'], `source.${extension}`);

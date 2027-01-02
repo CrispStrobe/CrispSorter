@@ -1,0 +1,29 @@
+{
+  "tag": "js-v0.1.0",
+  "release_url": "https://github.com/CrispStrobe/legacy-doc-parser/releases/tag/js-v0.1.0",
+  "source_commit": "9b7e7bfe3b3e450e916ed80cb57db3d782dea945",
+  "dart_version": "3.14.2",
+  "license": "MPL-2.0",
+  "files": {
+    "legacy-doc-parser.js": {
+      "sha256": "33ccf6e3fba54bd933be322a94b540b913d85dee22206d131a3031d5d4d989db",
+      "bytes": 514373
+    },
+    "legacy-doc-parser.prelude.js": {
+      "sha256": "470a427935080e849f27808c3b82d506f135d9e78007253b41d0455c8de3a88b",
+      "bytes": 590
+    },
+    "BUNDLE-INFO.json": {
+      "sha256": "5adc524a26b4370cbb098706a73c1eee2cefa08bee463ad7ef21de7906e02c7d",
+      "bytes": 348
+    },
+    "LICENSE": {
+      "sha256": "1a389c0a135f37855baa2fb879f86ed111d7facf8b0d5188330b35a22c4428a1",
+      "bytes": 16728
+    },
+    "THIRD_PARTY_NOTICES.txt": {
+      "sha256": "971ee87510ef0104bcf2fd1e7ad16464ec404c5e18bc549432f4642753671950",
+      "bytes": 12194
+    }
+  }
+}
