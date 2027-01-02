@@ -62,6 +62,14 @@ waited since mid-December on a branch of their own. What they contain is in
    with desktop apps open. Build the Windows exe with
    `.github/workflows/windows-gpu-test-build.yml` and use the laptop only for
    short GPU checks.
+8. Run the first Windows nightly after 2 January 2027 on a real machine. Nightlies
+   before it were built with plain `cargo build --release`, which embeds no
+   frontend, so their window stayed blank. They now go through the Tauri CLI and
+   carry the same Vulkan runtime as the release.
+9. Three script tests no longer match the workflows they read, and no CI job runs
+   them: `scripts/test_paddle_live_dispatch.py`, `scripts/test_qwen_live_dispatch.py`
+   and `scripts/test_signed_mobile_ocr_draft.py`. Update them and add them to
+   `release-scripts.yml`.
 
 ## Lector historical print OCR
 

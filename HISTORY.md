@@ -39,6 +39,8 @@ For technical pitfalls / non-obvious patterns, see [LEARNINGS.md](LEARNINGS.md).
   CrispEmbed. See the current state in [PLAN.md](PLAN.md).
 - Lance 2.0.0 returns no rows for `LIMIT` on scalar-indexed queries; caps are
   applied in code until lancedb ≥ 0.31.0.
+- A release build without the embedded frontend now stops with an error. The
+  Windows nightly was such a build; it now uses `npx tauri build --no-bundle`.
 
 ## Verified text ingest and PDFium defaults (2026-11-23)
 

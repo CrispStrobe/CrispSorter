@@ -162,21 +162,30 @@ def verify(executable: Path) -> None:
                         if event["operation"] == "index.prepare_source"
                         and event.get("stage") == "source_hashed"
                         and event["context"].get("reused")]
-        assert len(shared_reads) == len(pdfs), shared_reads
+        # Every text and PDF file is read once, the two empty ones included.
+        assert len(shared_reads) == len(inputs) + 2, shared_reads
         commits = [event for event in operations(indexed.stderr)
                    if event["operation"] == "index.write_batch" and event["phase"] == "completed"]
         assert len(commits) == 2, commits
-        source_reads = [event for event in operations(indexed.stderr)
-                        if event["operation"] == "index.write_batch" and event.get("stage") == "verified_source_hashes"]
-        assert len(source_reads) == 2 and all(event["context"]["readers"] == 2 for event in source_reads), source_reads
+
+        def source_checks(result):
+            found = [event["context"] for event in operations(result.stderr)
+                     if event["operation"] == "index.write_batch" and event.get("stage") == "verified_source_hashes"]
+            assert len(found) == 2 and all(check["readers"] == 2 for check in found), found
+            return tuple(sum(check[key] for check in found) for key in ("identity_unchanged", "rehashed"))
+
+        # Unchanged files are recognised by size, timestamps and file ID.
+        assert source_checks(indexed) == (len(inputs), 0), indexed.stderr[-4000:]
         assert "2 errors" in indexed.stderr and blank.name in indexed.stderr and whitespace.name in indexed.stderr
 
         list_args = ["--format", "json", "index", "list", "--data-dir", str(data)]
         before = run(*list_args)
         assert before.returncode == 0, before.stderr
         sources[0].write_text("Updated content with new searchable text", encoding="utf-8")
-        refreshed = run(*ingest_args)
+        # `full` hashes every file again before the commit.
+        refreshed = run("--log-verbosity", "debug", *ingest_args, "--source-verify", "full")
         assert refreshed.returncode == 0 and refreshed.stdout == indexed.stdout, refreshed.stderr
+        assert source_checks(refreshed) == (0, len(inputs)), refreshed.stderr[-4000:]
         after = run(*list_args)
         assert after.returncode == 0, after.stderr
         assert sorted(after.stdout.splitlines()) == sorted(before.stdout.splitlines())

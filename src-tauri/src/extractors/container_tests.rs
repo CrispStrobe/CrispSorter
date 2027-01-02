@@ -124,10 +124,10 @@ fn mailbox_messages_are_independent_and_malformed_binary_transfer_aborts() {
 #[test]
 fn cross_format_limits_never_return_a_partial_expansion() {
     let tar = tar_bytes(&[("inner.txt",b"member body")]); let archive=zip_bytes(&[("nested.tar",&tar)]); let file=source("zip",&archive);
-    assert!(extract_with_limits(file.path(),|_|true,&mut leaf,Limits{depth:1,..Limits::default()}).is_err());
-    assert!(extract_with_limits(file.path(),|_|true,&mut leaf,Limits{entries:1,..Limits::default()}).is_err());
-    assert!(extract_with_limits(file.path(),|_|true,&mut leaf,Limits{expanded_bytes:tar.len() as u64+5,..Limits::default()}).is_err());
-    assert!(extract_with_limits(file.path(),|_|true,&mut leaf,Limits{text_bytes:4,..Limits::default()}).is_err());
+    assert!(extract_with_limits(file.path(),None,|_|true,&mut leaf,Limits{depth:1,..Limits::default()}).is_err());
+    assert!(extract_with_limits(file.path(),None,|_|true,&mut leaf,Limits{entries:1,..Limits::default()}).is_err());
+    assert!(extract_with_limits(file.path(),None,|_|true,&mut leaf,Limits{expanded_bytes:tar.len() as u64+5,..Limits::default()}).is_err());
+    assert!(extract_with_limits(file.path(),None,|_|true,&mut leaf,Limits{text_bytes:4,..Limits::default()}).is_err());
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn copy_and_solid_lzma2_7z_entries_are_reopenable_and_budgeted() {
         assert_eq!(doc.members[1].document.full_text,"Second solid document.");
         let opened=materialize_member(file.path(),&locator(&doc,doc.members[1].entries.clone(),file.path())).unwrap();
         assert_eq!(std::fs::read(opened.file.path()).unwrap(),b"Second solid document.");
-        assert!(extract_with_limits(file.path(),|_|true,&mut leaf,Limits{expanded_bytes:25,..Limits::default()}).is_err());
+        assert!(extract_with_limits(file.path(),None,|_|true,&mut leaf,Limits{expanded_bytes:25,..Limits::default()}).is_err());
         let mut corrupt=bytes.to_vec();corrupt[32]^=1;assert!(run(source("7z",&corrupt).path()).is_err());
     }
 }

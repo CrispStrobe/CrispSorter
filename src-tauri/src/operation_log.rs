@@ -50,7 +50,7 @@ fn language(value: &str) -> bool {
 
 fn mode(value: &str) -> bool {
     if ["detailed", "review", "document", "read", "write", "download", "upload", "stream", "grid", "extract", "native_text", "ocr", "metadata", "skip"].contains(&value) { return true; }
-    identifier(value) && ["version", "doctor", "catalog", "index", "batch", "chat", "images", "sync", "ocr", "ocr-batch-worker", "kie", "table", "math-ocr", "zone", "pdf", "docx", "convert", "search", "watch", "drives", "secrets", "intended-purpose", "models", "manpage", "completion", "help"]
+    identifier(value) && ["version", "doctor", "catalog", "index", "batch", "chat", "images", "sync", "ocr", "ocr-batch-worker", "kie", "table", "math-ocr", "zone", "pdf", "docx", "convert", "search", "watch", "drives", "secrets", "intended-purpose", "models", "runtime", "manpage", "completion", "help"]
         .contains(&value.split('.').next().unwrap_or_default())
 }
 
@@ -62,7 +62,7 @@ pub fn safe_context(value: Value) -> Map<String, Value> {
         | "characters" | "regions" | "warnings" | "results" | "completed" | "failed" | "pending"
         | "count" | "total" | "items" | "files" | "stages" | "models" | "rows" | "cols"
         | "width" | "height" | "revision" | "diagnostic_lines" | "event_count" | "attempt" | "job_id"
-        | "skipped" | "readers" | "scored_units" => value.as_u64().is_some(),
+        | "skipped" | "readers" | "scored_units" | "identity_unchanged" | "rehashed" => value.as_u64().is_some(),
         "confidence_mean" | "confidence_p10" => value.is_null() || value.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v)),
         "score_unit" => value.as_str().is_some_and(|unit| ["line", "region", "word"].contains(&unit)),
         "cpu_budget" | "cpuBudget" | "forced" | "partial" | "saved" | "reused" | "pipeline"
@@ -81,6 +81,10 @@ pub fn safe_context(value: Value) -> Map<String, Value> {
         "backend" | "protocol" => value.as_str().is_some_and(|s| ["native", "browser", "local", "remote", "smb", "webdav", "s3", "filen", "internxt", "google_drive", "onedrive", "cloud_backup", "memory", "sftp"].contains(&s)),
         "kind" => value.as_str().is_some_and(|s| ["image", "pdf", "archive", "mail", "presentation", "office", "document", "table", "fields", "formula", "checkbox", "text", "copy", "move", "script"].contains(&s)),
         "mode" => value.as_str().is_some_and(mode),
+        // How a PDF page was chosen for OCR: fixed codes, never text of the page.
+        "basis" => value.as_str().is_some_and(|s| ["inspector", "threshold", "disabled"].contains(&s)),
+        "reasons" => value.as_array().is_some_and(|codes| codes.iter().all(|code| code.as_str().is_some_and(|s|
+            ["scanned", "no_text", "vector_text", "suspected_garbled_text", "unspecified"].contains(&s)))),
         "model_kind" => value.as_str().is_some_and(|s| ["registry", "custom", "default"].contains(&s)),
         "status" => value.as_str().is_some_and(|s| ["pending", "running", "paused", "done", "error", "in_progress", "skipped"].contains(&s)),
         "store" => value.as_str().is_some_and(|s| ["os_default", "mac_keychain", "file", "session", "unknown"].contains(&s)),
@@ -332,6 +336,17 @@ mod tests {
         for name in ["lector-2b-v1", "lector-4b-v2-q6_k", "lector-4b-v2-f16/private",
                      "lector-2b-v1-q4_k.gguf", "lector-2b-v1-q8_0\nsecret"] {
             assert!(safe_context(json!({"engine": name})).is_empty());
+        }
+    }
+
+    #[test]
+    fn context_keeps_ingest_counts_and_fixed_page_reasons() {
+        let fields = json!({"readers":2,"identity_unchanged":38,"rehashed":0,"mode":"ocr","basis":"inspector",
+            "reasons":["scanned","suspected_garbled_text"]});
+        assert_eq!(Value::Object(safe_context(fields.clone())), fields);
+        for denied in [json!({"basis":"text of the page"}), json!({"reasons":["scanned","text of the page"]}),
+                       json!({"reasons":"scanned"}), json!({"identity_unchanged":-1}), json!({"rehashed":"all"})] {
+            assert!(safe_context(denied.clone()).is_empty(), "{denied}");
         }
     }
 
