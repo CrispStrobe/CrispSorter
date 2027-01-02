@@ -82,18 +82,37 @@ pub(crate) struct SourceSnapshot {
 }
 
 pub(crate) fn snapshot_source(path: &Path, kind: ContainerKind, limits: &Limits) -> Result<SourceSnapshot> {
-    let limit = if kind == ContainerKind::Mailbox { limits.mailbox_bytes } else { limits.archive_bytes };
+    let limit = source_limit(kind, limits);
     let mut input = File::open(path).context("Opening container source")?;
     let metadata = input.metadata()?;
     ensure!(metadata.is_file(), "Container source must be a regular file");
     ensure!(metadata.len() <= limit, "Container compressed input exceeds its byte limit");
-    let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("container");
-    let extension = safe_extension(extension).unwrap_or("container");
-    let mut file = tempfile::Builder::new().prefix("crisp-container-source-").suffix(&format!(".{extension}")).tempfile()?;
+    let mut file = snapshot_file(path)?;
     let (sha256, size) = copy_and_hash(&mut input, file.as_file_mut(), limit, None)?;
     ensure!(size == metadata.len(), "Container source changed size during its private snapshot");
     file.as_file_mut().flush()?;
     Ok(SourceSnapshot { file, receipt: ContainerSourceReceipt { kind, sha256, size } })
+}
+
+/// [`snapshot_source`] from the source's bytes, already read by the caller,
+/// so the source file itself is not opened a second time.
+pub(crate) fn snapshot_bytes(path: &Path, bytes: &[u8], kind: ContainerKind, limits: &Limits) -> Result<SourceSnapshot> {
+    let limit = source_limit(kind, limits);
+    ensure!(bytes.len() as u64 <= limit, "Container compressed input exceeds its byte limit");
+    let mut file = snapshot_file(path)?;
+    let (sha256, size) = copy_and_hash(&mut &bytes[..], file.as_file_mut(), limit, None)?;
+    file.as_file_mut().flush()?;
+    Ok(SourceSnapshot { file, receipt: ContainerSourceReceipt { kind, sha256, size } })
+}
+
+fn source_limit(kind: ContainerKind, limits: &Limits) -> u64 {
+    if kind == ContainerKind::Mailbox { limits.mailbox_bytes } else { limits.archive_bytes }
+}
+
+fn snapshot_file(path: &Path) -> Result<tempfile::NamedTempFile> {
+    let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("container");
+    let extension = safe_extension(extension).unwrap_or("container");
+    Ok(tempfile::Builder::new().prefix("crisp-container-source-").suffix(&format!(".{extension}")).tempfile()?)
 }
 
 /// Count actual bytes before writing, including when a container lies about an
@@ -161,14 +180,25 @@ fn decode(path: &Path, name: &str, kind: ContainerKind, depth: usize, budget: &m
 
 pub fn extract<A, F>(path: &Path, accepts: A, mut extract_leaf: F) -> Result<ExtractedDocument>
 where A: Fn(&str) -> bool, F: FnMut(&Path) -> Result<ExtractedDocument> {
-    extract_with_limits(path, accepts, &mut extract_leaf, Limits::default())
+    extract_with_limits(path, None, accepts, &mut extract_leaf, Limits::default())
 }
 
-fn extract_with_limits<A, F>(path: &Path, accepts: A, extract_leaf: &mut F, limits: Limits) -> Result<ExtractedDocument>
+/// [`extract`] over the container's bytes, already read by the caller from
+/// `path`, which supplies the name and kind. The private snapshot is written
+/// from these bytes instead of reading the source again.
+pub fn extract_bytes<A, F>(path: &Path, bytes: &[u8], accepts: A, mut extract_leaf: F) -> Result<ExtractedDocument>
+where A: Fn(&str) -> bool, F: FnMut(&Path) -> Result<ExtractedDocument> {
+    extract_with_limits(path, Some(bytes), accepts, &mut extract_leaf, Limits::default())
+}
+
+fn extract_with_limits<A, F>(path: &Path, bytes: Option<&[u8]>, accepts: A, extract_leaf: &mut F, limits: Limits) -> Result<ExtractedDocument>
 where A: Fn(&str) -> bool, F: FnMut(&Path) -> Result<ExtractedDocument> {
     let name = path.file_name().and_then(|name| name.to_str()).context("Container filename is not valid Unicode")?;
     let kind = kind_for_extension(&extension(name)).context("Unsupported container extension")?;
-    let source = snapshot_source(path, kind, &limits)?;
+    let source = match bytes {
+        Some(bytes) => snapshot_bytes(path, bytes, kind, &limits)?,
+        None => snapshot_source(path, kind, &limits)?,
+    };
     let mut budget = Budget::new(limits);
     let mut members = Vec::new();
     let mut root = walk(source.file.path(), name, kind, &[], &mut budget, &accepts, extract_leaf, &mut members)?;
@@ -280,6 +310,32 @@ mod tests {
         assert_eq!(snapshot.receipt.size, 24);
         std::fs::write(input.path(), b"changed source").unwrap();
         assert_eq!(std::fs::read(snapshot.file.path()).unwrap(), b"captured container bytes");
+        let from_bytes = snapshot_bytes(input.path(), b"captured container bytes", ContainerKind::Zip, &Limits::default()).unwrap();
+        assert_eq!(from_bytes.receipt, snapshot.receipt);
+        assert!(snapshot_bytes(input.path(), b"captured container bytes", ContainerKind::Zip,
+            &Limits { archive_bytes: 8, ..Limits::default() }).is_err());
+    }
+
+    #[test]
+    fn extraction_from_read_bytes_matches_extraction_from_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bundle.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file("note.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"member text").unwrap();
+        zip.finish().unwrap();
+        let leaf = |member: &Path| -> Result<ExtractedDocument> {
+            Ok(ExtractedDocument { full_text: std::fs::read_to_string(member)?, ..Default::default() })
+        };
+        let from_path = extract(&path, |ext| ext == "txt", leaf).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        // The source is gone: only the bytes can be read.
+        std::fs::remove_file(&path).unwrap();
+        let from_bytes = extract_bytes(&path, &bytes, |ext| ext == "txt", leaf).unwrap();
+        assert_eq!(from_bytes.full_text, from_path.full_text);
+        assert_eq!(from_bytes.container_source, from_path.container_source);
+        assert_eq!(from_bytes.members.len(), 1);
+        assert_eq!(from_bytes.members[0].document.full_text, "member text");
     }
 
     #[test]

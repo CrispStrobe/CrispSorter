@@ -31,7 +31,7 @@
 
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::Path;
 
 // ── Model ────────────────────────────────────────────────────────────────
@@ -133,8 +133,12 @@ impl Slide {
 
 // ── Reading ──────────────────────────────────────────────────────────────
 
-struct Archive {
-    inner: zip::ZipArchive<std::fs::File>,
+/// The package source: the file itself or bytes a caller already read.
+trait PackageSource: Read + Seek {}
+impl<T: Read + Seek> PackageSource for T {}
+
+struct Archive<'a> {
+    inner: zip::ZipArchive<Box<dyn PackageSource + 'a>>,
     read_bytes: usize,
     read_limit: usize,
     read_error: Option<String>,
@@ -154,7 +158,12 @@ pub(super) fn read_deck_bounded(path: &Path, opts: &ReadOptions, text_limit: usi
 fn read_deck_with_limits(path: &Path, opts: &ReadOptions, slide_limit: usize, read_limit: usize, text_limit: usize) -> Result<Deck> {
     let file = std::fs::File::open(path)
         .with_context(|| format!("opening {}", path.display()))?;
-    let inner = zip::ZipArchive::new(file)
+    read_package(Box::new(file), path, opts, slide_limit, read_limit, text_limit)
+}
+
+/// `path` names the package in messages; the bytes come from `source`.
+fn read_package(source: Box<dyn PackageSource + '_>, path: &Path, opts: &ReadOptions, slide_limit: usize, read_limit: usize, text_limit: usize) -> Result<Deck> {
+    let inner = zip::ZipArchive::new(source)
         .with_context(|| format!("{} is not a readable PPTX package", path.display()))?;
     let mut zip = Archive { inner, read_bytes: 0, read_limit, read_error: None };
 
@@ -222,7 +231,7 @@ fn charge_text(remaining: &mut usize, bytes: usize) -> Result<()> {
     Ok(())
 }
 
-fn read_part(zip: &mut Archive, name: &str) -> Option<Vec<u8>> {
+fn read_part(zip: &mut Archive<'_>, name: &str) -> Option<Vec<u8>> {
     if zip.read_error.is_some() { return None; }
     let mut entry = zip.inner.by_name(name).ok()?;
     let available = zip.read_limit.saturating_sub(zip.read_bytes);
@@ -284,7 +293,7 @@ fn append_reference(output: &mut String, reference: &quick_xml::events::BytesRef
 /// filenames imply. Reordering a deck in PowerPoint rewrites `sldIdLst` and
 /// leaves `slideN.xml` names untouched, so sorting by filename silently
 /// scrambles any deck that has ever been rearranged.
-fn slide_parts_in_presentation_order(zip: &mut Archive) -> Vec<String> {
+fn slide_parts_in_presentation_order(zip: &mut Archive<'_>) -> Vec<String> {
     let ordered = (|| {
         let pres = read_part(zip, "ppt/presentation.xml")?;
         let ids = parse_slide_id_list(&pres);
@@ -323,7 +332,7 @@ fn slide_parts_in_presentation_order(zip: &mut Archive) -> Vec<String> {
     found.into_iter().map(|(_, n)| n).collect()
 }
 
-fn read_rels_for(zip: &mut Archive, part: &str) -> Vec<(String, String)> {
+fn read_rels_for(zip: &mut Archive<'_>, part: &str) -> Vec<(String, String)> {
     let (dir, file) = match part.rfind('/') {
         Some(i) => (&part[..=i], &part[i + 1..]),
         None => ("", part),
@@ -588,7 +597,7 @@ fn parse_notes(xml: &[u8]) -> String {
 /// `ppt/commentAuthors.xml` (classic) and `ppt/authors.xml` (modern) →
 /// `{ author id: name }`. Modern ids are GUIDs, classic ones small integers,
 /// so one map serves both without collisions.
-fn read_comment_authors(zip: &mut Archive) -> BTreeMap<String, String> {
+fn read_comment_authors(zip: &mut Archive<'_>) -> BTreeMap<String, String> {
     use quick_xml::events::Event;
     use quick_xml::Reader;
 
@@ -923,7 +932,17 @@ pub fn write_docx(_deck: &Deck, _opts: &RenderOptions, _out_path: &Path) -> Resu
 
 /// Read a `.pptx` for the index: Markdown body plus per-slide headings.
 pub fn extract(path: &Path) -> Result<super::ExtractedDocument> {
-    let deck = read_deck(path, &ReadOptions::default())?;
+    document(read_deck(path, &ReadOptions::default())?)
+}
+
+/// [`extract`] over the package bytes, already read by the caller from `path`
+/// (used in messages only).
+pub fn extract_bytes(path: &Path, bytes: &[u8]) -> Result<super::ExtractedDocument> {
+    let source = Box::new(std::io::Cursor::new(bytes));
+    document(read_package(source, path, &ReadOptions::default(), usize::MAX, usize::MAX, usize::MAX)?)
+}
+
+fn document(deck: Deck) -> Result<super::ExtractedDocument> {
     let headings = deck.slides.iter().map(Slide::heading).collect();
     Ok(super::ExtractedDocument {
         full_text: render_markdown(&deck, &RenderOptions::default()),
@@ -1306,6 +1325,8 @@ mod tests {
         assert_eq!(doc.headings, vec!["Slide 1: Erste Folie", "Slide 2"]);
         assert!(doc.full_text.contains("Nicht zu schnell sprechen"));
         assert!(doc.full_text.contains("Jana"));
+        let from_bytes = extract_bytes(&path, &std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((from_bytes.full_text, from_bytes.headings), (doc.full_text, doc.headings));
     }
 
     #[test]
