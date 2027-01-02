@@ -247,7 +247,7 @@ mod tests {
         // dead code in every shipped artifact and were deleted rather than
         // kept as an unreachable fallback. There is no longer a spawn to
         // gate, which is a stronger guarantee than gating one.
-        let gated: [(&str, &str); 9] = [
+        let gated: [(&str, &str); 10] = [
             (
                 "lib.rs",
                 "mod no_sidecars — HTTP client without the launcher",
@@ -272,6 +272,7 @@ mod tests {
                 "isolated Paddle worker unavailable without sidecars",
             ),
             ("platform_share.rs", "NSWorkspace via Launch Services"),
+            ("gpu_runtime/nvidia.rs", "no NVIDIA detection; the CUDA pack is not offered"),
         ];
 
         let mut offenders = Vec::new();

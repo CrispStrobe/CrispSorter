@@ -34,6 +34,15 @@ fn main() -> ExitCode {
     // resolved while the process is still single-threaded.
     tauri_app_lib::model_cache::init_process();
     let args: Vec<String> = std::env::args().collect();
+    // Load the optional CUDA pack and pick CrispEmbed's device before anything
+    // initialises a model: the GUI, the CLI and the OCR worker child all start
+    // here. Commands that only print help/version skip the registry init.
+    let trivial = args.iter().skip(1).any(|a| {
+        matches!(a.as_str(), "version" | "--version" | "-V" | "help" | "--help" | "-h" | "completion" | "manpage")
+    });
+    if !trivial {
+        tauri_app_lib::gpu_runtime::activate_process();
+    }
     if args.get(1).map(String::as_str) == Some("--crispsorter-ocr-worker") {
         if args.len() != 4 {
             eprintln!("OCR worker requires request and response paths");

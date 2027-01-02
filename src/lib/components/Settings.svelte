@@ -8,6 +8,7 @@
     // is that there is no exemption list. Found unmarked in the 2026-08-02 audit.
     import AiGeneratedBadge from './AiGeneratedBadge.svelte';
     import CrispEmbedServiceSettings from './CrispEmbedServiceSettings.svelte';
+    import GpuRuntimePanel from './GpuRuntimePanel.svelte';
     import IntendedPurposeGate from './IntendedPurposeGate.svelte';
     import { DEFAULT_PROVIDERS, type LLMProvider, llmClient } from '../llm/client';
     import { ProviderRequests, providerConfigurationMatches, providerErrorMessage, type ProviderRequest, type ProviderRequestConfig } from '../llm/providerRequests';
@@ -5646,6 +5647,10 @@
                     {/if}
                 {/if}
             </div>
+
+            {#if $caps.desktop}
+                <GpuRuntimePanel />
+            {/if}
 
             <!-- ── Index Maintenance ──────────────────────────────────── -->
             <div class="section-group">
